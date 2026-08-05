@@ -1,6 +1,6 @@
 //! Convert a `pulldown-cmark` event stream into styled lines.
 
-use super::{math, wrap};
+use super::{diagram, math, wrap};
 use super::{LineKind, Link, LinkId, RLine, RSpan, RenderedDoc, Role};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
@@ -68,6 +68,8 @@ struct Builder<'a> {
     block_src: Range<usize>,
     /// Set while inside a fenced or indented code block.
     code: Option<String>,
+    /// Set when the open fence names the mermaid language.
+    code_is_mermaid: bool,
     heading_level: Option<u8>,
     heading_text: String,
 }
@@ -88,6 +90,7 @@ impl<'a> Builder<'a> {
             marker: None,
             block_src: 0..0,
             code: None,
+            code_is_mermaid: false,
             heading_level: None,
             heading_text: String::new(),
         }
@@ -214,9 +217,41 @@ impl<'a> Builder<'a> {
         });
     }
 
+    /// Push one preformatted line, keeping any quote gutter.
+    fn push_pre(&mut self, text: &str, role: Role) {
+        let mut spans = Vec::new();
+        for _ in 0..self.quote_depth {
+            spans.push(RSpan::new(QUOTE_GUTTER, Role::Quote));
+        }
+        spans.push(RSpan::new(text, role));
+        self.lines.push(RLine {
+            spans,
+            src: self.block_src.clone(),
+            kind: LineKind::Pre {
+                intrinsic_width: UnicodeWidthStr::width(text),
+            },
+        });
+    }
+
     /// Emit accumulated code as preformatted lines.
+    ///
+    /// A `mermaid` fence is drawn as text art instead. If it cannot be drawn,
+    /// it falls back to a plain code block so the source still reaches the
+    /// reader.
     fn flush_code(&mut self) {
         let Some(text) = self.code.take() else { return };
+
+        if self.code_is_mermaid {
+            self.code_is_mermaid = false;
+            let avail = self.width.saturating_sub(self.quote_width()).max(1);
+            if let Some(art) = diagram::render(&text, avail) {
+                for line in art {
+                    self.push_pre(&line, Role::Text);
+                }
+                return;
+            }
+        }
+
         let body = text.strip_suffix('\n').unwrap_or(&text);
         for line in body.split('\n') {
             let mut spans = Vec::new();
@@ -311,10 +346,15 @@ impl<'a> Builder<'a> {
                 self.separate();
                 self.quote_depth += 1;
             }
-            Tag::CodeBlock(_) => {
+            Tag::CodeBlock(kind) => {
                 self.flush();
                 self.separate();
                 self.begin_block(range);
+                self.code_is_mermaid = matches!(
+                    &kind,
+                    pulldown_cmark::CodeBlockKind::Fenced(lang)
+                        if lang.split_whitespace().next() == Some("mermaid")
+                );
                 self.code = Some(String::new());
             }
             Tag::List(first) => {
@@ -519,6 +559,48 @@ mod tests {
             .collect();
         assert_eq!(code.len(), 1, "expected one preformatted line");
         assert_eq!(code[0].text(), "let x = 1234567890;");
+    }
+
+    #[test]
+    fn a_mermaid_fence_becomes_text_art() {
+        let md = "```mermaid\ngraph LR; A[Build] --> B[Test]\n```\n";
+        let doc = render(md, 80);
+        let plain = doc.to_plain();
+        assert!(plain.contains('┌'), "expected box drawing, got:\n{plain}");
+        assert!(plain.contains("Build"), "got:\n{plain}");
+        // The source must not also be shown.
+        assert!(!plain.contains("graph LR"), "source leaked:\n{plain}");
+    }
+
+    #[test]
+    fn mermaid_art_is_preformatted() {
+        let md = "```mermaid\ngraph LR; A[Build] --> B[Test]\n```\n";
+        let doc = render(md, 80);
+        assert!(
+            doc.lines
+                .iter()
+                .any(|l| matches!(l.kind, LineKind::Pre { .. })),
+            "diagram art must clip, not wrap"
+        );
+    }
+
+    #[test]
+    fn an_unrenderable_mermaid_fence_falls_back_to_a_code_block() {
+        let md = "```mermaid\nnot a diagram at all\n```\n";
+        let doc = render(md, 80);
+        let plain = doc.to_plain();
+        assert!(
+            plain.contains("not a diagram at all"),
+            "the source must still be shown, got:\n{plain}"
+        );
+    }
+
+    #[test]
+    fn a_plain_code_fence_is_not_treated_as_a_diagram() {
+        let md = "```\ngraph LR; A[Build] --> B[Test]\n```\n";
+        let doc = render(md, 80);
+        assert!(doc.to_plain().contains("graph LR"));
+        assert!(!doc.to_plain().contains('┌'));
     }
 
     #[test]

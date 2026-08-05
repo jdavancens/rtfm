@@ -67,12 +67,18 @@ $$\sum_{i=0}^{n} \frac{a}{b} = \sqrt{x}$$
 graph LR; A[Build] --> B[Test] --> C[Deploy]
 ```
 
-## Mermaid — unsupported, must fall back
+## Mermaid — sequence, also supported
 
 ```mermaid
 sequenceDiagram
     Alice->>Bob: Hello Bob
     Bob-->>Alice: Hi Alice
+```
+
+## Mermaid — unrenderable, must fall back to a code block
+
+```mermaid
+this is not a diagram type that exists
 ```
 
 ## Unicode width

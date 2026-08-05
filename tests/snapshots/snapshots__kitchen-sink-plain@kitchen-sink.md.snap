@@ -61,13 +61,27 @@ Display math stands alone:
 
 Mermaid — supported
 
-graph LR; A[Build] --> B[Test] --> C[Deploy]
+┌───────┐     ┌──────┐     ┌────────┐
+│ Build │────▸│ Test │────▸│ Deploy │
+└───────┘     └──────┘     └────────┘
 
-Mermaid — unsupported, must fall back
+Mermaid — sequence, also supported
 
-sequenceDiagram
-    Alice->>Bob: Hello Bob
-    Bob-->>Alice: Hi Alice
+ ┌─────────┐          ┌───────┐
+ │  Alice  │          │  Bob  │
+ └─────────┘          └───────┘
+      ┆ Hello Bob         ┆
+      ────────────────────▸
+      ┆ Hi Alice          ┆
+      ◂┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+      ┆                   ┆
+ ┌─────────┐          ┌───────┐
+ │  Alice  │          │  Bob  │
+ └─────────┘          └───────┘
+
+Mermaid — unrenderable, must fall back to a code block
+
+this is not a diagram type that exists
 
 Unicode width
 

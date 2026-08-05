@@ -4,6 +4,7 @@
 //! it does not depend on `ratatui`. That keeps every hard problem here —
 //! wrapping, tables, math, diagrams — testable without a terminal.
 
+pub mod diagram;
 pub mod markdown;
 pub mod math;
 pub mod wrap;

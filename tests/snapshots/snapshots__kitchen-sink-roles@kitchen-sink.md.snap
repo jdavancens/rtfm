@@ -61,13 +61,27 @@ mmmmm mmmmmmm m mmmm
 
 hhhhhhh h hhhhhhhhh
 
-ccccc ccc cccccccc ccc ccccccc ccc ccccccccc
+.........     ........     ..........
+. ..... ....... .... ....... ...... .
+.........     ........     ..........
 
-hhhhhhh h hhhhhhhhhhhh hhhh hhhh hhhh
+hhhhhhh h hhhhhhhhh hhhh hhhhhhhhh
 
-ccccccccccccccc
-    cccccccccccc ccccc ccc
-    ccccccccccccc cc ccccc
+ ...........          .........
+ .  .....  .          .  ...  .
+ ...........          .........
+      . ..... ...         .
+      .....................
+      . .. .....          .
+      .....................
+      .                   .
+ ...........          .........
+ .  .....  .          .  ...  .
+ ...........          .........
+
+hhhhhhh h hhhhhhhhhhhhh hhhh hhhh hhhh hh h hhhh hhhhh
+
+cccc cc ccc c ccccccc cccc cccc cccccc
 
 hhhhhhh hhhhh
 
