@@ -50,8 +50,15 @@ fn main() {
 
 Table
 
-FeatureStatusNotesMarkdowndonecoreMathdoneinline
-onlyMermaidpartialflowcharts onlyMath
+┌──────────┬─────────┬─────────────────┐
+│ Feature  │ Status  │           Notes │
+├──────────┼─────────┼─────────────────┤
+│ Markdown │  done   │            core │
+│ Math     │  done   │     inline only │
+│ Mermaid  │ partial │ flowcharts only │
+└──────────┴─────────┴─────────────────┘
+
+Math
 
 Inline math such as x² + α sits in a sentence, and H₂O uses a subscript.
 

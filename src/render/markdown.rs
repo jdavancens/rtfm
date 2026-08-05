@@ -1,6 +1,7 @@
 //! Convert a `pulldown-cmark` event stream into styled lines.
 
-use super::{diagram, math, wrap};
+use super::table::{Align, Table};
+use super::{diagram, math, table, wrap};
 use super::{LineKind, Link, LinkId, RLine, RSpan, RenderedDoc, Role};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
@@ -42,6 +43,14 @@ fn slug(text: &str) -> String {
     out
 }
 
+fn convert_align(a: &pulldown_cmark::Alignment) -> Align {
+    match a {
+        pulldown_cmark::Alignment::Right => Align::Right,
+        pulldown_cmark::Alignment::Center => Align::Center,
+        _ => Align::Left,
+    }
+}
+
 struct ListCtx {
     /// The next number for an ordered list, or `None` for a bullet list.
     next: Option<u64>,
@@ -70,6 +79,13 @@ struct Builder<'a> {
     code: Option<String>,
     /// Set when the open fence names the mermaid language.
     code_is_mermaid: bool,
+    /// Holds the table being collected. Cells cannot be measured until the
+    /// whole table has been seen.
+    table: Option<Table>,
+    /// Set while collecting the header row.
+    in_head: bool,
+    /// Cells of the row being collected.
+    row: Vec<table::Cell>,
     heading_level: Option<u8>,
     heading_text: String,
 }
@@ -91,6 +107,9 @@ impl<'a> Builder<'a> {
             block_src: 0..0,
             code: None,
             code_is_mermaid: false,
+            table: None,
+            in_head: false,
+            row: Vec::new(),
             heading_level: None,
             heading_text: String::new(),
         }
@@ -376,6 +395,24 @@ impl<'a> Builder<'a> {
                     });
                 }
             }
+            Tag::Table(aligns) => {
+                self.flush();
+                self.separate();
+                self.begin_block(range);
+                self.table = Some(Table {
+                    aligns: aligns.iter().map(convert_align).collect(),
+                    head: Vec::new(),
+                    body: Vec::new(),
+                });
+            }
+            Tag::TableHead => {
+                self.in_head = true;
+                self.row.clear();
+            }
+            Tag::TableRow => self.row.clear(),
+            // Cell text accumulates in `inline`, exactly like a paragraph. It
+            // is taken at the end of the cell rather than flushed to a line.
+            Tag::TableCell => self.inline.clear(),
             Tag::Emphasis => self.roles.push(Role::Emph),
             Tag::Strong => self.roles.push(Role::Strong),
             Tag::Strikethrough => self.roles.push(Role::Strike),
@@ -416,6 +453,43 @@ impl<'a> Builder<'a> {
                 self.lists.pop();
             }
             TagEnd::Item => self.flush(),
+            TagEnd::TableCell => {
+                let cell = std::mem::take(&mut self.inline);
+                self.row.push(cell);
+            }
+            TagEnd::TableHead => {
+                let row = std::mem::take(&mut self.row);
+                if let Some(t) = self.table.as_mut() {
+                    t.head = row;
+                }
+                self.in_head = false;
+            }
+            TagEnd::TableRow => {
+                let row = std::mem::take(&mut self.row);
+                if let Some(t) = self.table.as_mut()
+                    && !self.in_head
+                    && !row.is_empty()
+                {
+                    t.body.push(row);
+                }
+            }
+            TagEnd::Table => {
+                if let Some(t) = self.table.take() {
+                    let avail = self.width.saturating_sub(self.quote_width()).max(1);
+                    let mut lines = t.layout(avail, self.block_src.clone());
+                    if self.quote_depth > 0 {
+                        for line in &mut lines {
+                            let mut prefixed = Vec::new();
+                            for _ in 0..self.quote_depth {
+                                prefixed.push(RSpan::new(QUOTE_GUTTER, Role::Quote));
+                            }
+                            prefixed.append(&mut line.spans);
+                            line.spans = prefixed;
+                        }
+                    }
+                    self.lines.extend(lines);
+                }
+            }
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                 self.roles.pop();
             }
@@ -559,6 +633,79 @@ mod tests {
             .collect();
         assert_eq!(code.len(), 1, "expected one preformatted line");
         assert_eq!(code[0].text(), "let x = 1234567890;");
+    }
+
+    const TABLE_MD: &str = "\
+| Feature | Status | Notes |
+|---|:---:|---:|
+| Markdown | done | core |
+| Math | done | inline |
+";
+
+    #[test]
+    fn a_table_is_drawn_with_borders() {
+        let doc = render(TABLE_MD, 80);
+        let plain = doc.to_plain();
+        assert!(plain.contains('┌'), "no top border in:\n{plain}");
+        assert!(plain.contains('├'), "no header separator in:\n{plain}");
+        assert!(plain.contains('└'), "no bottom border in:\n{plain}");
+    }
+
+    #[test]
+    fn table_cells_are_not_run_together() {
+        // Before the table layout existed, every cell merged into one line.
+        let doc = render(TABLE_MD, 80);
+        assert!(
+            !doc.to_plain().contains("FeatureStatus"),
+            "cells ran together:\n{}",
+            doc.to_plain()
+        );
+    }
+
+    #[test]
+    fn table_alignment_is_honoured() {
+        let doc = render(TABLE_MD, 80);
+        let row = doc
+            .lines
+            .iter()
+            .find(|l| l.text().contains("Markdown"))
+            .expect("a body row");
+        // The third column is right aligned, so its content ends flush right.
+        assert!(
+            row.text().trim_end().ends_with("core │"),
+            "got: {:?}",
+            row.text()
+        );
+    }
+
+    #[test]
+    fn a_table_never_exceeds_the_width() {
+        for width in [20usize, 30, 48, 80] {
+            let doc = render(TABLE_MD, width);
+            for line in &doc.lines {
+                let w = unicode_width::UnicodeWidthStr::width(line.text().as_str());
+                assert!(
+                    w <= width,
+                    "at width {width} a table line used {w}: {:?}",
+                    line.text()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_inside_a_table_cell_is_recorded() {
+        let md = "| A |\n|---|\n| [docs](./a.md) |\n";
+        let doc = render(md, 80);
+        assert_eq!(doc.links.len(), 1);
+        assert_eq!(doc.links[0].dest, "./a.md");
+        assert!(
+            doc.lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .any(|s| s.link == Some(doc.links[0].id)),
+            "the link id never reached the rendered cell"
+        );
     }
 
     #[test]

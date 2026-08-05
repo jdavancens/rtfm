@@ -7,6 +7,7 @@
 pub mod diagram;
 pub mod markdown;
 pub mod math;
+pub mod table;
 pub mod wrap;
 
 use std::collections::HashMap;
