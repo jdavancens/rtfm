@@ -53,9 +53,11 @@ Table
 FeatureStatusNotesMarkdowndonecoreMathdoneinline
 onlyMermaidpartialflowcharts onlyMath
 
-Inline math such as  sits in a sentence, and  uses a subscript.
+Inline math such as x² + α sits in a sentence, and H₂O uses a subscript.
 
 Display math stands alone:
+
+∑ᵢ₌₀ⁿ (a)/(b) = √(x)
 
 Mermaid — supported
 

@@ -1,6 +1,6 @@
 //! Convert a `pulldown-cmark` event stream into styled lines.
 
-use super::wrap;
+use super::{math, wrap};
 use super::{LineKind, Link, LinkId, RLine, RSpan, RenderedDoc, Role};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
@@ -249,6 +249,23 @@ impl<'a> Builder<'a> {
                 self.roles.push(Role::Code);
                 self.push_text(&t);
                 self.roles.pop();
+            }
+            Event::InlineMath(t) => {
+                self.roles.push(Role::Math);
+                let converted = math::to_unicode(&t);
+                self.push_text(&converted);
+                self.roles.pop();
+            }
+            Event::DisplayMath(t) => {
+                // Display math is its own block, so it must not join the
+                // paragraph around it.
+                self.flush();
+                self.separate();
+                self.roles.push(Role::Math);
+                let converted = math::to_unicode(&t);
+                self.push_text(converted.trim());
+                self.roles.pop();
+                self.flush();
             }
             Event::SoftBreak => self.push_text(" "),
             Event::HardBreak => {
@@ -502,6 +519,41 @@ mod tests {
             .collect();
         assert_eq!(code.len(), 1, "expected one preformatted line");
         assert_eq!(code[0].text(), "let x = 1234567890;");
+    }
+
+    #[test]
+    fn inline_math_is_converted_and_marked() {
+        let doc = render("value $x^2 + \\alpha$ here\n", 80);
+        assert_eq!(doc.lines[0].text(), "value x² + α here");
+        assert!(
+            roles_on(&doc, 0).contains(&Role::Math),
+            "math span not marked"
+        );
+    }
+
+    #[test]
+    fn display_math_stands_on_its_own_line() {
+        let doc = render("before\n\n$$\\sum_{i=0}^{n}$$\n\nafter\n", 80);
+        let plain = doc.to_plain();
+        assert!(plain.contains("∑ᵢ₌₀ⁿ"), "got: {plain}");
+        // It must not be merged into the paragraphs around it.
+        let math_line = doc
+            .lines
+            .iter()
+            .find(|l| l.text().contains("∑"))
+            .expect("a line with the sum");
+        assert_eq!(math_line.text().trim(), "∑ᵢ₌₀ⁿ");
+    }
+
+    #[test]
+    fn math_is_never_silently_dropped() {
+        // An unconvertible expression must still reach the reader.
+        let doc = render("see $\\weird{q}$ ok\n", 80);
+        assert!(
+            doc.to_plain().contains("\\weird{q}"),
+            "got: {}",
+            doc.to_plain()
+        );
     }
 
     #[test]

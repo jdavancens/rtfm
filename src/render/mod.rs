@@ -5,6 +5,7 @@
 //! wrapping, tables, math, diagrams — testable without a terminal.
 
 pub mod markdown;
+pub mod math;
 pub mod wrap;
 
 use std::collections::HashMap;
