@@ -406,9 +406,6 @@ mod tests {
             body: vec![],
         };
         let lines = t.layout(80, 0..0);
-        assert_eq!(
-            text_of(&lines),
-            vec!["┌──────┐", "│ Only │", "└──────┘"]
-        );
+        assert_eq!(text_of(&lines), vec!["┌──────┐", "│ Only │", "└──────┘"]);
     }
 }

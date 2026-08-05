@@ -1,8 +1,8 @@
 //! Convert a `pulldown-cmark` event stream into styled lines.
 
 use super::table::{Align, Table};
-use super::{code, diagram, math, table, wrap};
 use super::{LineKind, Link, LinkId, RLine, RSpan, RenderedDoc, Role};
+use super::{code, diagram, math, table, wrap};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -764,7 +764,8 @@ mod tests {
     fn a_string_in_a_code_block_gets_its_own_role() {
         let got = code_roles("```rust\nlet s = \"hi\";\n```\n");
         assert!(
-            got.iter().any(|(t, r)| *r == Role::CodeString && t == "\"hi\""),
+            got.iter()
+                .any(|(t, r)| *r == Role::CodeString && t == "\"hi\""),
             "got {got:?}"
         );
     }

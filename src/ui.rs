@@ -233,11 +233,19 @@ mod tests {
         // "see " is 4 cells, so the label occupies columns 4 to 7.
         for x in 4..8 {
             assert!(
-                buf.cell((x, 0)).unwrap().modifier.contains(Modifier::REVERSED),
+                buf.cell((x, 0))
+                    .unwrap()
+                    .modifier
+                    .contains(Modifier::REVERSED),
                 "column {x} of the label is not highlighted"
             );
         }
-        assert!(!buf.cell((0, 0)).unwrap().modifier.contains(Modifier::REVERSED));
+        assert!(
+            !buf.cell((0, 0))
+                .unwrap()
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
     }
 
     /// The reason links are identified by id rather than by line and span.

@@ -215,11 +215,7 @@ impl RenderedDoc {
         }
         // Blocks are emitted in source order, so take the last line that
         // starts at or before the offset.
-        match self
-            .lines
-            .iter()
-            .rposition(|l| l.src.start <= offset)
-        {
+        match self.lines.iter().rposition(|l| l.src.start <= offset) {
             Some(i) => {
                 // Several lines share a block's range after wrapping. Land on
                 // the first of them, so a reload does not creep down the page.

@@ -10,6 +10,7 @@
 /// LaTeX command to Unicode character.
 ///
 /// A command missing from this table passes through verbatim.
+#[rustfmt::skip]
 const SYMBOLS: &[(&str, &str)] = &[
     // Lower-case Greek
     ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("delta", "δ"),
@@ -69,14 +70,12 @@ const SYMBOLS: &[(&str, &str)] = &[
 const SPACING: &[&str] = &["quad", "qquad", ",", ";", ":", "!", " "];
 
 fn lookup(name: &str) -> Option<&'static str> {
-    SYMBOLS
-        .iter()
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| *v)
+    SYMBOLS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
 }
 
 /// Unicode has superscripts for the digits and most lower-case letters, but
 /// not all. `None` means the group must fall back to `^(...)`.
+#[rustfmt::skip]
 fn superscript(c: char) -> Option<char> {
     Some(match c {
         '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴',
@@ -92,6 +91,7 @@ fn superscript(c: char) -> Option<char> {
 }
 
 /// Unicode has far fewer subscripts than superscripts.
+#[rustfmt::skip]
 fn subscript(c: char) -> Option<char> {
     Some(match c {
         '0' => '₀', '1' => '₁', '2' => '₂', '3' => '₃', '4' => '₄',
@@ -319,7 +319,10 @@ mod tests {
 
     #[test]
     fn relations_and_arrows_convert() {
-        assert_eq!(to_unicode(r"a \leq b \rightarrow c \neq d"), "a ≤ b → c ≠ d");
+        assert_eq!(
+            to_unicode(r"a \leq b \rightarrow c \neq d"),
+            "a ≤ b → c ≠ d"
+        );
     }
 
     #[test]

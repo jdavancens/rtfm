@@ -34,6 +34,7 @@ struct Syntax {
     escape: bool,
 }
 
+#[rustfmt::skip]
 const C_LIKE: Syntax = Syntax {
     line_comment: &["//"],
     block_comment: &[("/*", "*/")],
@@ -44,6 +45,7 @@ const C_LIKE: Syntax = Syntax {
     escape: true,
 };
 
+#[rustfmt::skip]
 const JS_LIKE: Syntax = Syntax {
     line_comment: &["//"],
     block_comment: &[("/*", "*/")],
@@ -56,6 +58,7 @@ const JS_LIKE: Syntax = Syntax {
     escape: true,
 };
 
+#[rustfmt::skip]
 const PYTHON: Syntax = Syntax {
     line_comment: &["#"],
     block_comment: &[],
@@ -68,6 +71,7 @@ const PYTHON: Syntax = Syntax {
     escape: true,
 };
 
+#[rustfmt::skip]
 const HASH: Syntax = Syntax {
     line_comment: &["#"],
     block_comment: &[],
@@ -78,6 +82,7 @@ const HASH: Syntax = Syntax {
     escape: true,
 };
 
+#[rustfmt::skip]
 const SQL: Syntax = Syntax {
     line_comment: &["--"],
     block_comment: &[("/*", "*/")],
@@ -88,6 +93,7 @@ const SQL: Syntax = Syntax {
     escape: false,
 };
 
+#[rustfmt::skip]
 const LUA: Syntax = Syntax {
     line_comment: &["--"],
     block_comment: &[("--[[", "]]")],
@@ -98,6 +104,7 @@ const LUA: Syntax = Syntax {
     escape: true,
 };
 
+#[rustfmt::skip]
 const HASKELL: Syntax = Syntax {
     line_comment: &["--"],
     block_comment: &[("{-", "-}")],
@@ -105,6 +112,7 @@ const HASKELL: Syntax = Syntax {
     escape: true,
 };
 
+#[rustfmt::skip]
 const LISP: Syntax = Syntax {
     line_comment: &[";"],
     block_comment: &[],
@@ -112,6 +120,7 @@ const LISP: Syntax = Syntax {
     escape: true,
 };
 
+#[rustfmt::skip]
 const MARKUP: Syntax = Syntax {
     line_comment: &[],
     block_comment: &[("<!--", "-->")],
@@ -119,6 +128,7 @@ const MARKUP: Syntax = Syntax {
     escape: false,
 };
 
+#[rustfmt::skip]
 const CSS: Syntax = Syntax {
     line_comment: &[],
     block_comment: &[("/*", "*/")],
@@ -144,8 +154,8 @@ fn syntax_for(lang: &str) -> Option<&'static Syntax> {
         "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "json5" => &JS_LIKE,
         "python" | "py" => &PYTHON,
         "sh" | "bash" | "zsh" | "shell" | "console" | "fish" | "ruby" | "rb" | "perl" | "r"
-        | "yaml" | "yml" | "toml" | "ini" | "conf" | "dockerfile" | "makefile" | "make"
-        | "nix" | "elixir" | "ex" => &HASH,
+        | "yaml" | "yml" | "toml" | "ini" | "conf" | "dockerfile" | "makefile" | "make" | "nix"
+        | "elixir" | "ex" => &HASH,
         "sql" | "postgres" | "mysql" => &SQL,
         "lua" => &LUA,
         "haskell" | "hs" | "elm" => &HASKELL,
@@ -158,14 +168,10 @@ fn syntax_for(lang: &str) -> Option<&'static Syntax> {
 
 /// Whether `needle` begins at `at`.
 fn matches_at(chars: &[char], at: usize, needle: &str) -> bool {
-    let mut i = at;
-    for c in needle.chars() {
-        if chars.get(i) != Some(&c) {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    needle
+        .chars()
+        .enumerate()
+        .all(|(offset, c)| chars.get(at + offset) == Some(&c))
 }
 
 /// Classify every character of the block.
@@ -389,11 +395,7 @@ mod tests {
         let joined: String = highlight(code, "rust")
             .unwrap()
             .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|(t, _)| t.as_str())
-                    .collect::<String>()
-            })
+            .map(|row| row.iter().map(|(t, _)| t.as_str()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(joined, code);

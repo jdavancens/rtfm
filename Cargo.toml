@@ -1,6 +1,6 @@
 [package]
 name = "rtfm"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A persistent terminal markdown viewer with LaTeX, mermaid, and shell-theme colors"
 license = "MIT"

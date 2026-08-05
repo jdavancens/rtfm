@@ -51,7 +51,9 @@ pub fn normalize(path: &Path) -> PathBuf {
 /// does not count.
 fn has_scheme(dest: &str) -> bool {
     match dest.find(':') {
-        Some(i) if i > 1 => dest[..i].chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.'),
+        Some(i) if i > 1 => dest[..i]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.'),
         _ => false,
     }
 }
@@ -130,7 +132,10 @@ mod tests {
 
     #[test]
     fn a_parent_link_climbs_one_directory() {
-        assert_eq!(local("../up.md", "/docs/sub").0, PathBuf::from("/docs/up.md"));
+        assert_eq!(
+            local("../up.md", "/docs/sub").0,
+            PathBuf::from("/docs/up.md")
+        );
     }
 
     #[test]
@@ -188,10 +193,7 @@ mod tests {
 
     #[test]
     fn normalize_removes_current_directory_parts() {
-        assert_eq!(
-            normalize(Path::new("/a/./b/./c")),
-            PathBuf::from("/a/b/c")
-        );
+        assert_eq!(normalize(Path::new("/a/./b/./c")), PathBuf::from("/a/b/c"));
     }
 
     #[test]

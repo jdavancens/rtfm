@@ -22,14 +22,18 @@ fn name_of(path: &Path) -> String {
 fn fixtures_render_as_expected() {
     // `insta::glob!` rejects `..` in the pattern, so the base directory is
     // given explicitly.
-    insta::glob!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures"), "*.md", |path| {
-        let source = std::fs::read_to_string(path).expect("read fixture");
-        let doc = rtfm::render::render(&source, WIDTH);
-        let name = name_of(path);
+    insta::glob!(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures"),
+        "*.md",
+        |path| {
+            let source = std::fs::read_to_string(path).expect("read fixture");
+            let doc = rtfm::render::render(&source, WIDTH);
+            let name = name_of(path);
 
-        insta::assert_snapshot!(format!("{name}-plain"), doc.to_plain());
-        insta::assert_snapshot!(format!("{name}-roles"), doc.to_role_map());
-    });
+            insta::assert_snapshot!(format!("{name}-plain"), doc.to_plain());
+            insta::assert_snapshot!(format!("{name}-roles"), doc.to_role_map());
+        }
+    );
 }
 
 /// Wrapping must never drop or duplicate a word, at any width.

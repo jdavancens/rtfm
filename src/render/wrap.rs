@@ -30,7 +30,10 @@ fn cell_width(g: &str) -> usize {
 
 /// The display width of a span run.
 pub fn display_width(spans: &[RSpan]) -> usize {
-    spans.iter().map(|s| UnicodeWidthStr::width(s.text.as_str())).sum()
+    spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.text.as_str()))
+        .sum()
 }
 
 fn flatten(spans: &[RSpan]) -> Vec<Unit<'_>> {
