@@ -1,5 +1,7 @@
 # rtfm
 
+[![ci](https://github.com/jdavancens/rtfm/actions/workflows/ci.yml/badge.svg)](https://github.com/jdavancens/rtfm/actions/workflows/ci.yml)
+
 A persistent terminal markdown viewer. LaTeX, mermaid, and colors that match
 your shell theme.
 
@@ -9,11 +11,14 @@ your shell theme.
 brew install jdavancens/tap/rtfm
 ```
 
-Or from source:
+Or grab a binary for your platform from
+[Releases](https://github.com/jdavancens/rtfm/releases), or build it yourself:
 
 ```sh
 cargo install --locked --git https://github.com/jdavancens/rtfm
 ```
+
+`brew install --HEAD rtfm` builds from source instead of downloading a binary.
 
 ## Usage
 
@@ -32,9 +37,9 @@ rtfm --watch notes.md
 
 | Key | Action |
 |---|---|
-| `j` `k` | Line up and down |
+| `j` `k` `↑` `↓` | Line up and down |
 | `Ctrl-D` `Ctrl-U` | Half page |
-| `Ctrl-F` `Ctrl-B` | Full page |
+| `Ctrl-F` `Ctrl-B` `PgUp` `PgDn` | Full page |
 | `gg` `G` | Top and bottom |
 | `Tab` `Shift-Tab` | Cycle links |
 | `Enter` | Follow the focused link |
@@ -53,7 +58,7 @@ than opening a browser.
   no stacked layout.
 - **Mermaid** — ` ```mermaid ` fences become Unicode box art. Flowcharts,
   sequence, class, ER and more.
-- **Code** — comments dim and strings green, for about 50 languages.
+- **Code** — comments dim and strings green, for about 70 languages.
 - **Color from your terminal** — only the 16 indexed ANSI colors, and never a
   background, so Gruvbox, Solarized and Dracula work unconfigured.
 
@@ -65,10 +70,14 @@ block.
 
 ```sh
 cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
 
 `dev/pty_run.py` runs the binary in a pty and prints the rendered screen, which
-a pipe cannot do. See [docs/design.md](docs/design.md) for the architecture.
+a pipe cannot do. It needs `pyte`.
+
+See [docs/design.md](docs/design.md) for the architecture.
 
 ## License
 
