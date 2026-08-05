@@ -22,7 +22,18 @@ import fcntl
 import struct
 
 
-def run(cmd, keys, cols, rows, settle=0.35):
+def atomic_write(path, text):
+    """Write by rename, the way a real editor saves.
+
+    This is the case that breaks a watcher registered on the file's inode.
+    """
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def run(cmd, keys, cols, rows, settle=0.35, edit=None):
     pid, fd = pty.fork()
     if pid == 0:
         os.execvp(cmd[0], cmd)
@@ -53,6 +64,12 @@ def run(cmd, keys, cols, rows, settle=0.35):
             break
         pump(0.12)
     pump(settle)
+
+    if edit:
+        path, _, text = edit.partition("=")
+        atomic_write(path, text.replace("\\n", "\n"))
+        # Long enough for the debounce window plus a redraw.
+        pump(0.8)
 
     try:
         os.kill(pid, signal.SIGTERM)
@@ -90,12 +107,18 @@ def main():
     ap.add_argument("--keys", default="q")
     ap.add_argument("--size", default="80x24")
     ap.add_argument("--raw", action="store_true", help="dump raw bytes instead")
+    ap.add_argument(
+        "--edit",
+        metavar="PATH=TEXT",
+        help="after the keys are sent, write TEXT to PATH by atomic rename, "
+        "then wait. Used to exercise --watch.",
+    )
     ap.add_argument("args", nargs=argparse.REMAINDER)
     a = ap.parse_args()
 
     cols, rows = (int(x) for x in a.size.split("x"))
     args = [x for x in a.args if x != "--"]
-    data = run(["./target/debug/rtfm"] + args, a.keys, cols, rows)
+    data = run(["./target/debug/rtfm"] + args, a.keys, cols, rows, edit=a.edit)
 
     if a.raw:
         sys.stdout.write(repr(data))

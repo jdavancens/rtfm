@@ -160,6 +160,42 @@ impl RenderedDoc {
             .join("\n")
     }
 
+    /// The source byte offset the given line came from.
+    ///
+    /// The scroll position is stored as this offset rather than as a line
+    /// number, because a re-wrap or a reload changes the line count.
+    pub fn src_at_line(&self, index: usize) -> usize {
+        self.lines.get(index).map_or(0, |l| l.src.start)
+    }
+
+    /// The line that best matches a source byte offset.
+    ///
+    /// This is the inverse of `src_at_line`. It is used to restore the scroll
+    /// position after the document is rendered again.
+    pub fn line_at_src(&self, offset: usize) -> usize {
+        if self.lines.is_empty() {
+            return 0;
+        }
+        // Blocks are emitted in source order, so take the last line that
+        // starts at or before the offset.
+        match self
+            .lines
+            .iter()
+            .rposition(|l| l.src.start <= offset)
+        {
+            Some(i) => {
+                // Several lines share a block's range after wrapping. Land on
+                // the first of them, so a reload does not creep down the page.
+                let start = self.lines[i].src.start;
+                self.lines
+                    .iter()
+                    .position(|l| l.src.start == start)
+                    .unwrap_or(i)
+            }
+            None => 0,
+        }
+    }
+
     /// The same geometry as `to_plain`, with one character per cell naming the
     /// role that styles it.
     ///
@@ -266,6 +302,74 @@ mod tests {
     #[test]
     fn newlines_survive() {
         assert_eq!(sanitize("a\nb\n"), "a\nb\n");
+    }
+
+    /// A document long enough that a re-wrap really moves the lines.
+    const LONG: &str = "\
+# Heading One
+
+Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima.
+
+## Heading Two
+
+Mike november oscar papa quebec romeo sierra tango uniform victor whiskey.
+
+## Heading Three
+
+Xray yankee zulu one two three four five six seven eight nine ten eleven.
+";
+
+    #[test]
+    fn the_first_line_anchors_to_the_start_of_the_source() {
+        let doc = render(LONG, 80);
+        assert_eq!(doc.src_at_line(0), 0);
+        assert_eq!(doc.line_at_src(0), 0);
+    }
+
+    #[test]
+    fn an_anchor_round_trips_through_a_line() {
+        let doc = render(LONG, 80);
+        for line in 0..doc.lines.len() {
+            let offset = doc.src_at_line(line);
+            let back = doc.line_at_src(offset);
+            assert_eq!(
+                doc.lines[back].src.start, doc.lines[line].src.start,
+                "line {line} did not round trip"
+            );
+        }
+    }
+
+    #[test]
+    fn an_offset_past_the_end_clamps_to_the_last_line() {
+        let doc = render(LONG, 80);
+        assert_eq!(doc.line_at_src(usize::MAX), doc.lines.len() - 1);
+    }
+
+    #[test]
+    fn an_anchor_keeps_the_reader_near_the_same_text_after_a_rewrap() {
+        let wide = render(LONG, 90);
+        let narrow = render(LONG, 40);
+
+        // Anchor on the block that starts "Mike november".
+        let line = wide
+            .lines
+            .iter()
+            .position(|l| l.text().contains("Mike november"))
+            .expect("the second paragraph");
+
+        let moved = narrow.line_at_src(wide.src_at_line(line));
+        assert!(
+            narrow.lines[moved].text().contains("Mike november"),
+            "after a rewrap the anchor landed on {:?}",
+            narrow.lines[moved].text()
+        );
+    }
+
+    #[test]
+    fn an_empty_document_has_a_safe_anchor() {
+        let doc = render("", 80);
+        assert_eq!(doc.line_at_src(0), 0);
+        assert_eq!(doc.src_at_line(0), 0);
     }
 
     #[test]
