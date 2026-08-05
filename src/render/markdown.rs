@@ -1,7 +1,7 @@
 //! Convert a `pulldown-cmark` event stream into styled lines.
 
 use super::table::{Align, Table};
-use super::{diagram, math, table, wrap};
+use super::{code, diagram, math, table, wrap};
 use super::{LineKind, Link, LinkId, RLine, RSpan, RenderedDoc, Role};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
@@ -77,8 +77,8 @@ struct Builder<'a> {
     block_src: Range<usize>,
     /// Set while inside a fenced or indented code block.
     code: Option<String>,
-    /// Set when the open fence names the mermaid language.
-    code_is_mermaid: bool,
+    /// The language named by the open fence, if any.
+    code_lang: String,
     /// Holds the table being collected. Cells cannot be measured until the
     /// whole table has been seen.
     table: Option<Table>,
@@ -106,7 +106,7 @@ impl<'a> Builder<'a> {
             marker: None,
             block_src: 0..0,
             code: None,
-            code_is_mermaid: false,
+            code_lang: String::new(),
             table: None,
             in_head: false,
             row: Vec::new(),
@@ -238,16 +238,25 @@ impl<'a> Builder<'a> {
 
     /// Push one preformatted line, keeping any quote gutter.
     fn push_pre(&mut self, text: &str, role: Role) {
+        self.push_pre_spans(vec![RSpan::new(text, role)]);
+    }
+
+    /// Push one preformatted line made of several spans.
+    fn push_pre_spans(&mut self, body: Vec<RSpan>) {
         let mut spans = Vec::new();
         for _ in 0..self.quote_depth {
             spans.push(RSpan::new(QUOTE_GUTTER, Role::Quote));
         }
-        spans.push(RSpan::new(text, role));
+        let width: usize = body
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.text.as_str()))
+            .sum();
+        spans.extend(body);
         self.lines.push(RLine {
             spans,
             src: self.block_src.clone(),
             kind: LineKind::Pre {
-                intrinsic_width: UnicodeWidthStr::width(text),
+                intrinsic_width: width,
             },
         });
     }
@@ -260,8 +269,9 @@ impl<'a> Builder<'a> {
     fn flush_code(&mut self) {
         let Some(text) = self.code.take() else { return };
 
-        if self.code_is_mermaid {
-            self.code_is_mermaid = false;
+        let lang = std::mem::take(&mut self.code_lang);
+
+        if lang.split_whitespace().next() == Some("mermaid") {
             let avail = self.width.saturating_sub(self.quote_width()).max(1);
             if let Some(art) = diagram::render(&text, avail) {
                 for line in art {
@@ -272,6 +282,29 @@ impl<'a> Builder<'a> {
         }
 
         let body = text.strip_suffix('\n').unwrap_or(&text);
+
+        // Mark comments and strings when the language is known. Everything
+        // else stays plain code.
+        if let Some(rows) = code::highlight(body, &lang) {
+            for row in rows {
+                let spans = row
+                    .into_iter()
+                    .map(|(text, piece)| {
+                        RSpan::new(
+                            text,
+                            match piece {
+                                code::Piece::Comment => Role::CodeComment,
+                                code::Piece::Str => Role::CodeString,
+                                code::Piece::Plain => Role::Code,
+                            },
+                        )
+                    })
+                    .collect();
+                self.push_pre_spans(spans);
+            }
+            return;
+        }
+
         for line in body.split('\n') {
             let mut spans = Vec::new();
             for _ in 0..self.quote_depth {
@@ -369,11 +402,10 @@ impl<'a> Builder<'a> {
                 self.flush();
                 self.separate();
                 self.begin_block(range);
-                self.code_is_mermaid = matches!(
-                    &kind,
-                    pulldown_cmark::CodeBlockKind::Fenced(lang)
-                        if lang.split_whitespace().next() == Some("mermaid")
-                );
+                self.code_lang = match &kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(lang) => lang.to_string(),
+                    pulldown_cmark::CodeBlockKind::Indented => String::new(),
+                };
                 self.code = Some(String::new());
             }
             Tag::List(first) => {
@@ -706,6 +738,74 @@ mod tests {
                 .any(|s| s.link == Some(doc.links[0].id)),
             "the link id never reached the rendered cell"
         );
+    }
+
+    /// Roles of the spans on the first preformatted line.
+    fn code_roles(md: &str) -> Vec<(String, Role)> {
+        let doc = render(md, 80);
+        doc.lines
+            .iter()
+            .find(|l| matches!(l.kind, LineKind::Pre { .. }))
+            .expect("a code line")
+            .spans
+            .iter()
+            .map(|s| (s.text.clone(), s.role))
+            .collect()
+    }
+
+    #[test]
+    fn a_comment_in_a_code_block_gets_its_own_role() {
+        let got = code_roles("```rust\nlet x = 1; // note\n```\n");
+        assert_eq!(got.last().unwrap().1, Role::CodeComment);
+        assert_eq!(got.last().unwrap().0, "// note");
+    }
+
+    #[test]
+    fn a_string_in_a_code_block_gets_its_own_role() {
+        let got = code_roles("```rust\nlet s = \"hi\";\n```\n");
+        assert!(
+            got.iter().any(|(t, r)| *r == Role::CodeString && t == "\"hi\""),
+            "got {got:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_language_leaves_code_plain() {
+        let got = code_roles("```brainfuck\n+++ // not a comment\n```\n");
+        assert!(
+            got.iter().all(|(_, r)| *r == Role::Code),
+            "unknown language should not be highlighted: {got:?}"
+        );
+    }
+
+    #[test]
+    fn a_fence_with_no_language_leaves_code_plain() {
+        let got = code_roles("```\nlet x = 1; // note\n```\n");
+        assert!(got.iter().all(|(_, r)| *r == Role::Code), "got {got:?}");
+    }
+
+    #[test]
+    fn highlighting_does_not_change_the_text() {
+        let md = "```rust\nfn main() { /* a */ let s = \"x\"; }\n```\n";
+        let doc = render(md, 200);
+        let line = doc
+            .lines
+            .iter()
+            .find(|l| matches!(l.kind, LineKind::Pre { .. }))
+            .expect("a code line");
+        assert_eq!(line.text(), "fn main() { /* a */ let s = \"x\"; }");
+    }
+
+    #[test]
+    fn a_highlighted_code_block_still_clips_rather_than_wraps() {
+        let md = "```rust\nlet s = \"a very long string that exceeds the width\";\n```\n";
+        let doc = render(md, 10);
+        let pre: Vec<_> = doc
+            .lines
+            .iter()
+            .filter(|l| matches!(l.kind, LineKind::Pre { .. }))
+            .collect();
+        assert_eq!(pre.len(), 1, "code must stay on one line");
     }
 
     #[test]

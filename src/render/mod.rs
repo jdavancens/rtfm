@@ -4,6 +4,7 @@
 //! it does not depend on `ratatui`. That keeps every hard problem here —
 //! wrapping, tables, math, diagrams — testable without a terminal.
 
+pub mod code;
 pub mod diagram;
 pub mod markdown;
 pub mod math;
@@ -21,6 +22,10 @@ pub enum Role {
     Strong,
     Strike,
     Code,
+    /// A comment inside a code block.
+    CodeComment,
+    /// A string literal inside a code block.
+    CodeString,
     Heading(u8),
     Link,
     ListMarker,
@@ -38,6 +43,8 @@ impl Role {
         Role::Strong,
         Role::Strike,
         Role::Code,
+        Role::CodeComment,
+        Role::CodeString,
         Role::Heading(1),
         Role::Heading(2),
         Role::Heading(3),
@@ -137,6 +144,8 @@ impl Role {
             Role::Strong => 's',
             Role::Strike => 'x',
             Role::Code => 'c',
+            Role::CodeComment => '#',
+            Role::CodeString => '"',
             Role::Heading(_) => 'h',
             Role::Link => 'l',
             Role::ListMarker => 'k',

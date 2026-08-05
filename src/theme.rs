@@ -30,6 +30,11 @@ pub fn style(role: Role) -> Style {
         Role::Strong => s.add_modifier(Modifier::BOLD),
         Role::Strike => s.add_modifier(Modifier::CROSSED_OUT),
         Role::Code => s.fg(YELLOW),
+        // Dim comments recede; green strings stand out. Both read on any
+        // palette, which is why these two are worth colouring and the rest of
+        // a token stream is not.
+        Role::CodeComment => s.fg(DIM),
+        Role::CodeString => s.fg(GREEN),
         Role::Math => s.fg(GREEN),
         Role::Link => s.fg(BLUE).add_modifier(Modifier::UNDERLINED),
         Role::ListMarker => s.fg(CYAN),

@@ -18,6 +18,9 @@ rtfm --watch notes.md
   `(a)/(b)`. Substitution is on one line; there is no stacked layout.
 - **Mermaid** — ` ```mermaid ` fences are drawn as Unicode box art. Flowcharts,
   sequence, class, ER and more.
+- **Code** — comments dim and string literals green, for about 50 languages.
+  This is not full syntax highlighting. Those two are what make code scannable,
+  and they are what 16 colors can carry honestly.
 - **Color that matches your shell.** rtfm uses only the 16 indexed ANSI colors
   and never sets a background, so your terminal's own palette shows through.
   Gruvbox, Solarized, Dracula all work with no configuration.
