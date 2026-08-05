@@ -160,6 +160,16 @@ impl RenderedDoc {
             .join("\n")
     }
 
+    /// The first line that carries the given link.
+    ///
+    /// A wrapped link covers several lines. Reporting the first keeps the
+    /// scroll stable when the cursor moves onto it.
+    pub fn line_of(&self, id: LinkId) -> Option<usize> {
+        self.lines
+            .iter()
+            .position(|l| l.spans.iter().any(|s| s.link == Some(id)))
+    }
+
     /// The source byte offset the given line came from.
     ///
     /// The scroll position is stored as this offset rather than as a line

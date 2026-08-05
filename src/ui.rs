@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::render::{RLine, RenderedDoc};
+use crate::render::{LinkId, RLine, RenderedDoc};
 use crate::theme;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -11,15 +11,20 @@ use ratatui::widgets::Paragraph;
 ///
 /// This is where the theme is applied. Keeping it out of `render/` means
 /// snapshots stay free of styling and `--no-color` costs one branch.
-fn to_line(line: &RLine, color: bool) -> Line<'static> {
+fn to_line(line: &RLine, color: bool, focused: Option<LinkId>) -> Line<'static> {
     let spans: Vec<Span<'static>> = line
         .spans
         .iter()
         .map(|s| {
-            let style = if color {
-                theme::style(s.role)
-            } else {
-                Style::default()
+            // Every fragment of a wrapped link carries the same id, so the
+            // whole link highlights with no index arithmetic.
+            let is_focused = focused.is_some() && s.link == focused;
+            let style = match (color, is_focused) {
+                (true, true) => theme::focused_link(),
+                (true, false) => theme::style(s.role),
+                // Reverse video still marks focus with color off.
+                (false, true) => Style::default().add_modifier(Modifier::REVERSED),
+                (false, false) => Style::default(),
             };
             Span::styled(s.text.clone(), style)
         })
@@ -47,7 +52,7 @@ pub fn draw(frame: &mut Frame, app: &App, doc: &RenderedDoc, status: &str, color
         .iter()
         .skip(app.scroll)
         .take(body_h as usize)
-        .map(|l| to_line(l, color))
+        .map(|l| to_line(l, color, app.focused))
         .collect();
 
     frame.render_widget(Paragraph::new(visible), body);
@@ -136,6 +141,48 @@ mod tests {
         let cell = buf.cell((0, 0)).unwrap();
         assert!(!cell.modifier.contains(Modifier::BOLD));
         assert_eq!(cell.fg, Color::Reset);
+    }
+
+    #[test]
+    fn the_focused_link_is_highlighted() {
+        let md = "see [docs](./a.md) now\n";
+        let mut app = App::new(1, 5);
+        app.link_count = 1;
+        app.focused = Some(LinkId(0));
+        let buf = render_md(md, &app, 30, 6, true);
+
+        // "see " is 4 cells, so the label occupies columns 4 to 7.
+        for x in 4..8 {
+            assert!(
+                buf.cell((x, 0)).unwrap().modifier.contains(Modifier::REVERSED),
+                "column {x} of the label is not highlighted"
+            );
+        }
+        assert!(!buf.cell((0, 0)).unwrap().modifier.contains(Modifier::REVERSED));
+    }
+
+    /// The reason links are identified by id rather than by line and span.
+    #[test]
+    fn every_line_of_a_wrapped_link_is_highlighted() {
+        // Narrow enough that the label breaks across two rows.
+        let md = "aaaa [one two](./a.md) bbbb\n";
+        let mut app = App::new(1, 5);
+        app.link_count = 1;
+        app.focused = Some(LinkId(0));
+        let buf = render_md(md, &app, 9, 6, true);
+
+        let highlighted_rows = (0..3)
+            .filter(|&y| {
+                (0..9).any(|x| {
+                    buf.cell((x, y))
+                        .is_some_and(|c| c.modifier.contains(Modifier::REVERSED))
+                })
+            })
+            .count();
+        assert!(
+            highlighted_rows >= 2,
+            "a wrapped link must highlight on every row it covers, got {highlighted_rows}"
+        );
     }
 
     #[test]

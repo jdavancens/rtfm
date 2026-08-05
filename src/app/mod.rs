@@ -1,4 +1,23 @@
+pub mod resolve;
+
+use crate::render::LinkId;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::path::PathBuf;
+
+/// Where the reader was, so going back returns them there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Visit {
+    pub path: PathBuf,
+    /// Scroll position as a source byte offset, not a line number.
+    pub anchor: usize,
+}
+
+/// An action the event loop must carry out, because it needs the filesystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Follow(LinkId),
+    Back,
+}
 
 /// The viewer state that does not depend on a terminal.
 #[derive(Debug)]
@@ -11,6 +30,16 @@ pub struct App {
     pub viewport_h: usize,
     /// Set when the user asks to quit.
     pub quit: bool,
+    /// How many links the current document has.
+    pub link_count: usize,
+    /// Which link the cursor sits on.
+    pub focused: Option<LinkId>,
+    /// Documents visited before this one.
+    pub history: Vec<Visit>,
+    /// Requested by the last key, for the event loop to perform.
+    pub pending: Option<Action>,
+    /// Shown in the status bar until the next key.
+    pub notice: Option<String>,
     /// Set after a lone `g`, so the next `g` completes the `gg` command.
     pending_g: bool,
 }
@@ -22,8 +51,55 @@ impl App {
             total_lines,
             viewport_h,
             quit: false,
+            link_count: 0,
+            focused: None,
+            history: Vec::new(),
+            pending: None,
+            notice: None,
             pending_g: false,
         }
+    }
+
+    /// Move the cursor to the next link, wrapping at the end.
+    pub fn focus_next(&mut self) {
+        if self.link_count == 0 {
+            self.focused = None;
+            return;
+        }
+        self.focused = Some(match self.focused {
+            Some(LinkId(i)) => LinkId(((i as usize + 1) % self.link_count) as u32),
+            None => LinkId(0),
+        });
+    }
+
+    /// Move the cursor to the previous link, wrapping at the start.
+    pub fn focus_prev(&mut self) {
+        if self.link_count == 0 {
+            self.focused = None;
+            return;
+        }
+        self.focused = Some(match self.focused {
+            Some(LinkId(0)) => LinkId((self.link_count - 1) as u32),
+            Some(LinkId(i)) => LinkId(i - 1),
+            None => LinkId((self.link_count - 1) as u32),
+        });
+    }
+
+    /// Bring the focused link into view.
+    ///
+    /// `line_of` reports which line holds a link, so this stays free of the
+    /// document type.
+    pub fn scroll_to_focus(&mut self, line_of: impl Fn(LinkId) -> Option<usize>) {
+        let Some(id) = self.focused else { return };
+        let Some(line) = line_of(id) else { return };
+
+        if line < self.scroll {
+            self.scroll = line;
+        } else if line >= self.scroll + self.viewport_h {
+            // Put the link on the last visible row.
+            self.scroll = line.saturating_sub(self.viewport_h.saturating_sub(1));
+        }
+        self.clamp_scroll();
     }
 
     /// Map a key to a state change.
@@ -38,8 +114,21 @@ impl App {
         // except `g` itself ends the pending state.
         let after_g = self.pending_g;
         self.pending_g = false;
+        self.notice = None;
 
         match key.code {
+            KeyCode::Tab => self.focus_next(),
+            KeyCode::BackTab => self.focus_prev(),
+            KeyCode::Enter => {
+                if let Some(id) = self.focused {
+                    self.pending = Some(Action::Follow(id));
+                }
+            }
+            KeyCode::Char('o') if ctrl => {
+                if !self.history.is_empty() {
+                    self.pending = Some(Action::Back);
+                }
+            }
             KeyCode::Char('q') if !ctrl => self.quit = true,
             KeyCode::Char('j') | KeyCode::Down if !ctrl => self.scroll_down(1),
             KeyCode::Char('k') | KeyCode::Up if !ctrl => self.scroll_up(1),
@@ -183,5 +272,115 @@ mod tests {
         let mut app = App::new(100, 10);
         app.handle_key(ctrl('f'));
         assert_eq!(app.scroll, 10);
+    }
+
+    fn linked(count: usize) -> App {
+        let mut app = App::new(100, 10);
+        app.link_count = count;
+        app
+    }
+
+    fn tab() -> KeyEvent {
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)
+    }
+
+    fn back_tab() -> KeyEvent {
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)
+    }
+
+    #[test]
+    fn tab_focuses_the_first_link() {
+        let mut app = linked(3);
+        app.handle_key(tab());
+        assert_eq!(app.focused, Some(LinkId(0)));
+    }
+
+    #[test]
+    fn tab_walks_the_links_in_document_order() {
+        let mut app = linked(3);
+        for expected in [0, 1, 2] {
+            app.handle_key(tab());
+            assert_eq!(app.focused, Some(LinkId(expected)));
+        }
+    }
+
+    #[test]
+    fn tab_wraps_at_the_last_link() {
+        let mut app = linked(2);
+        app.handle_key(tab());
+        app.handle_key(tab());
+        app.handle_key(tab());
+        assert_eq!(app.focused, Some(LinkId(0)));
+    }
+
+    #[test]
+    fn shift_tab_walks_backwards_and_wraps() {
+        let mut app = linked(3);
+        app.handle_key(back_tab());
+        assert_eq!(app.focused, Some(LinkId(2)));
+        app.handle_key(back_tab());
+        assert_eq!(app.focused, Some(LinkId(1)));
+    }
+
+    #[test]
+    fn a_document_with_no_links_cannot_focus() {
+        let mut app = linked(0);
+        app.handle_key(tab());
+        assert_eq!(app.focused, None);
+    }
+
+    #[test]
+    fn enter_requests_following_the_focused_link() {
+        let mut app = linked(2);
+        app.handle_key(tab());
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.pending, Some(Action::Follow(LinkId(0))));
+    }
+
+    #[test]
+    fn enter_with_no_focused_link_does_nothing() {
+        let mut app = linked(2);
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.pending, None);
+    }
+
+    #[test]
+    fn ctrl_o_requests_going_back() {
+        let mut app = linked(0);
+        app.history.push(Visit {
+            path: PathBuf::from("/a.md"),
+            anchor: 0,
+        });
+        app.handle_key(ctrl('o'));
+        assert_eq!(app.pending, Some(Action::Back));
+    }
+
+    #[test]
+    fn going_back_with_no_history_does_nothing() {
+        let mut app = linked(0);
+        app.handle_key(ctrl('o'));
+        assert_eq!(app.pending, None);
+    }
+
+    #[test]
+    fn focusing_scrolls_the_link_into_view() {
+        let mut app = linked(2);
+        app.handle_key(tab());
+        // Pretend the first link sits far down the document.
+        app.scroll_to_focus(|_| Some(60));
+        assert!(
+            app.scroll <= 60 && 60 < app.scroll + app.viewport_h,
+            "link at line 60 not visible with scroll {}",
+            app.scroll
+        );
+    }
+
+    #[test]
+    fn focusing_a_visible_link_does_not_scroll() {
+        let mut app = linked(2);
+        app.scroll = 20;
+        app.handle_key(tab());
+        app.scroll_to_focus(|_| Some(25));
+        assert_eq!(app.scroll, 20);
     }
 }
