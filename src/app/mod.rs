@@ -19,6 +19,14 @@ pub enum Action {
     Back,
 }
 
+/// Whether keys move the view or type into the search prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    /// Typing a query. Holds what has been typed so far.
+    Search(String),
+}
+
 /// The viewer state that does not depend on a terminal.
 #[derive(Debug)]
 pub struct App {
@@ -40,6 +48,14 @@ pub struct App {
     pub pending: Option<Action>,
     /// Shown in the status bar until the next key.
     pub notice: Option<String>,
+    /// Whether keys scroll or type into the search prompt.
+    pub mode: Mode,
+    /// The committed query, kept so matches stay highlighted.
+    pub query: Option<String>,
+    /// Line indices that match the query.
+    pub matches: Vec<usize>,
+    /// Which match `n` and `N` step from.
+    pub match_idx: usize,
     /// Set after a lone `g`, so the next `g` completes the `gg` command.
     pending_g: bool,
 }
@@ -56,6 +72,10 @@ impl App {
             history: Vec::new(),
             pending: None,
             notice: None,
+            mode: Mode::Normal,
+            query: None,
+            matches: Vec::new(),
+            match_idx: 0,
             pending_g: false,
         }
     }
@@ -85,6 +105,42 @@ impl App {
         });
     }
 
+    /// Move to the next or previous match and scroll it into view.
+    pub fn step_match(&mut self, delta: isize) {
+        if self.matches.is_empty() {
+            self.notice = Some("no matches".into());
+            return;
+        }
+        let n = self.matches.len() as isize;
+        self.match_idx = (((self.match_idx as isize + delta) % n + n) % n) as usize;
+        self.reveal(self.matches[self.match_idx]);
+    }
+
+    /// Select the match at or after the current scroll position.
+    ///
+    /// After a new search the reader expects to land on the next match below
+    /// them, not back at the top of the document.
+    pub fn select_first_match(&mut self) {
+        self.match_idx = self
+            .matches
+            .iter()
+            .position(|&l| l >= self.scroll)
+            .unwrap_or(0);
+        if let Some(&line) = self.matches.get(self.match_idx) {
+            self.reveal(line);
+        }
+    }
+
+    /// Scroll so that `line` is on screen.
+    pub fn reveal(&mut self, line: usize) {
+        if line < self.scroll {
+            self.scroll = line;
+        } else if line >= self.scroll + self.viewport_h {
+            self.scroll = line.saturating_sub(self.viewport_h.saturating_sub(1));
+        }
+        self.clamp_scroll();
+    }
+
     /// Bring the focused link into view.
     ///
     /// `line_of` reports which line holds a link, so this stays free of the
@@ -109,6 +165,23 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let half = (self.viewport_h / 2).max(1);
         let page = self.viewport_h.max(1);
+
+        if let Mode::Search(input) = &mut self.mode {
+            match key.code {
+                KeyCode::Esc => self.mode = Mode::Normal,
+                KeyCode::Enter => {
+                    let q = std::mem::take(input);
+                    self.mode = Mode::Normal;
+                    self.query = if q.is_empty() { None } else { Some(q) };
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char(c) => input.push(c),
+                _ => {}
+            }
+            return;
+        }
 
         // `gg` needs the previous key. Clear the flag here, so every branch
         // except `g` itself ends the pending state.
@@ -138,6 +211,9 @@ impl App {
             KeyCode::Char('b') if ctrl => self.scroll_up(page),
             KeyCode::PageDown => self.scroll_down(page),
             KeyCode::PageUp => self.scroll_up(page),
+            KeyCode::Char('/') => self.mode = Mode::Search(String::new()),
+            KeyCode::Char('n') if !ctrl => self.step_match(1),
+            KeyCode::Char('N') => self.step_match(-1),
             KeyCode::Char('G') => self.scroll = self.max_scroll(),
             KeyCode::Char('g') if after_g => self.scroll = 0,
             KeyCode::Char('g') => self.pending_g = true,
@@ -373,6 +449,137 @@ mod tests {
             "link at line 60 not visible with scroll {}",
             app.scroll
         );
+    }
+
+    fn typed(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.handle_key(key(c));
+        }
+    }
+
+    fn enter() -> KeyEvent {
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn slash_starts_a_search() {
+        let mut app = linked(0);
+        app.handle_key(key('/'));
+        assert_eq!(app.mode, Mode::Search(String::new()));
+    }
+
+    #[test]
+    fn typing_builds_the_query() {
+        let mut app = linked(0);
+        app.handle_key(key('/'));
+        typed(&mut app, "abc");
+        assert_eq!(app.mode, Mode::Search("abc".into()));
+    }
+
+    #[test]
+    fn search_keys_do_not_scroll_the_document() {
+        // `j` is a movement key in normal mode but a character while typing.
+        let mut app = linked(0);
+        app.handle_key(key('/'));
+        typed(&mut app, "jjj");
+        assert_eq!(app.scroll, 0);
+        assert_eq!(app.mode, Mode::Search("jjj".into()));
+    }
+
+    #[test]
+    fn backspace_edits_the_query() {
+        let mut app = linked(0);
+        app.handle_key(key('/'));
+        typed(&mut app, "abc");
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Search("ab".into()));
+    }
+
+    #[test]
+    fn enter_commits_the_query() {
+        let mut app = linked(0);
+        app.handle_key(key('/'));
+        typed(&mut app, "find me");
+        app.handle_key(enter());
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.query.as_deref(), Some("find me"));
+    }
+
+    #[test]
+    fn escape_abandons_the_search() {
+        let mut app = linked(0);
+        app.handle_key(key('/'));
+        typed(&mut app, "abc");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.query, None);
+    }
+
+    #[test]
+    fn an_empty_query_clears_the_search() {
+        let mut app = linked(0);
+        app.query = Some("old".into());
+        app.handle_key(key('/'));
+        app.handle_key(enter());
+        assert_eq!(app.query, None);
+    }
+
+    #[test]
+    fn n_steps_forward_through_matches() {
+        let mut app = linked(0);
+        app.matches = vec![5, 40, 70];
+        app.select_first_match();
+        assert_eq!(app.match_idx, 0);
+        app.handle_key(key('n'));
+        assert_eq!(app.match_idx, 1);
+    }
+
+    #[test]
+    fn n_wraps_at_the_last_match() {
+        let mut app = linked(0);
+        app.matches = vec![5, 40];
+        app.handle_key(key('n'));
+        app.handle_key(key('n'));
+        assert_eq!(app.match_idx, 0);
+    }
+
+    #[test]
+    fn shift_n_steps_backwards_and_wraps() {
+        let mut app = linked(0);
+        app.matches = vec![5, 40, 70];
+        app.handle_key(key('N'));
+        assert_eq!(app.match_idx, 2);
+    }
+
+    #[test]
+    fn stepping_scrolls_the_match_into_view() {
+        let mut app = linked(0);
+        app.matches = vec![80];
+        app.handle_key(key('n'));
+        assert!(
+            app.scroll <= 80 && 80 < app.scroll + app.viewport_h,
+            "match at line 80 not visible with scroll {}",
+            app.scroll
+        );
+    }
+
+    #[test]
+    fn searching_with_no_matches_reports_rather_than_moving() {
+        let mut app = linked(0);
+        app.handle_key(key('n'));
+        assert_eq!(app.scroll, 0);
+        assert_eq!(app.notice.as_deref(), Some("no matches"));
+    }
+
+    #[test]
+    fn a_new_search_starts_from_the_current_position() {
+        // The reader expects the next match below them, not the first in the
+        // document.
+        let mut app = linked(0);
+        app.scroll = 50;
+        app.matches = vec![5, 60, 70];
+        app.select_first_match();
+        assert_eq!(app.match_idx, 1);
     }
 
     #[test]

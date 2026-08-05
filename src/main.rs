@@ -130,6 +130,8 @@ fn main() -> Result<()> {
     // Re-wrapping only matters when the width changes.
     let mut rendered_width = 0usize;
     let mut debounce = watch::Debounce::new(watch::WINDOW);
+    // Matches are recomputed only when the query actually changes.
+    let mut last_query: Option<String> = None;
 
     loop {
         let size = terminal.size()?;
@@ -181,6 +183,23 @@ fn main() -> Result<()> {
                     }
                 }
                 app.scroll_to_focus(|id| open.doc.line_of(id));
+
+                // Recompute matches when the query changes, then land on the
+                // first match at or below where the reader already is.
+                if app.query.as_deref() != last_query.as_deref() {
+                    last_query = app.query.clone();
+                    app.matches = match app.query.as_deref() {
+                        Some(q) => open.doc.find(q),
+                        None => Vec::new(),
+                    };
+                    if app.query.is_some() {
+                        if app.matches.is_empty() {
+                            app.notice = Some("no matches".into());
+                        } else {
+                            app.select_first_match();
+                        }
+                    }
+                }
             }
             Ok(AppEvent::Changed) => debounce.note(Instant::now()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -218,6 +237,13 @@ fn sync_doc(app: &mut App, doc: &render::RenderedDoc, anchor: Option<usize>) {
     app.total_lines = doc.lines.len();
     app.link_count = doc.links.len();
     app.focused = None;
+    // Line numbers move when the document is re-rendered, so old match
+    // positions would point at the wrong text.
+    app.matches = match app.query.as_deref() {
+        Some(q) => doc.find(q),
+        None => Vec::new(),
+    };
+    app.match_idx = 0;
     if let Some(a) = anchor
         && !doc.lines.is_empty()
     {

@@ -160,6 +160,24 @@ impl RenderedDoc {
             .join("\n")
     }
 
+    /// Lines containing `query`, ignoring case.
+    ///
+    /// The search runs over rendered lines, so it finds what the reader can
+    /// actually see. A phrase broken by wrapping is two lines by then, and so
+    /// will not match as one string.
+    pub fn find(&self, query: &str) -> Vec<usize> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle = query.to_lowercase();
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.text().to_lowercase().contains(&needle))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// The first line that carries the given link.
     ///
     /// A wrapped link covers several lines. Reporting the first keeps the
