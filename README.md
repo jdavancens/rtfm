@@ -91,4 +91,8 @@ Links are identified by id rather than by position, so a link broken across
 lines still highlights in full. Scroll position is stored as a source byte
 offset rather than a line number, so it survives both a reload and a re-wrap.
 
-See `docs/superpowers/specs/` for the full design.
+See [docs/design.md](docs/design.md) for the full design.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
