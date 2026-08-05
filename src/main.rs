@@ -1,12 +1,9 @@
-mod app;
-mod cli;
-mod ui;
-
 use anyhow::{Context, Result};
-use app::App;
 use clap::Parser;
-use cli::Cli;
 use crossterm::cursor;
+use rtfm::app::App;
+use rtfm::cli::Cli;
+use rtfm::{render, ui};
 use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::execute;
 use std::io::{self, IsTerminal};
@@ -41,9 +38,6 @@ fn main() -> Result<()> {
 
     let color = cli.color_enabled(std::env::var_os("NO_COLOR").is_some(), io::stdout().is_terminal());
 
-    // Milestone 1 shows raw text. Milestone 2 replaces this with render().
-    let lines: Vec<String> = source.lines().map(str::to_string).collect();
-
     // Install this hook first. `ratatui::init` then chains its own hook in
     // front, so the terminal is restored before this hook shows the cursor.
     let previous = std::panic::take_hook();
@@ -56,11 +50,23 @@ fn main() -> Result<()> {
     let _guard = TerminalGuard;
 
     let name = cli.file.display().to_string();
-    let mut app = App::new(lines.len(), 0);
+    let mut app = App::new(0, 0);
+    // Re-wrapping only matters when the width changes, so remember the last
+    // width the document was rendered at.
+    let mut doc = render::RenderedDoc::default();
+    let mut rendered_width = 0usize;
 
     loop {
         let size = terminal.size()?;
         app.viewport_h = size.height.saturating_sub(1) as usize;
+
+        let width = cli.width.unwrap_or(size.width).max(1) as usize;
+        if width != rendered_width {
+            doc = render::render(&source, width);
+            rendered_width = width;
+            app.total_lines = doc.lines.len();
+            app.clamp_scroll();
+        }
 
         let status = format!(
             " {}  {}/{} ",
@@ -68,7 +74,7 @@ fn main() -> Result<()> {
             (app.scroll + 1).min(app.total_lines.max(1)),
             app.total_lines
         );
-        terminal.draw(|f| ui::draw(f, &app, &lines, &status, color))?;
+        terminal.draw(|f| ui::draw(f, &app, &doc, &status, color))?;
 
         match event::read()? {
             // Windows reports press and release. Act on the press only.

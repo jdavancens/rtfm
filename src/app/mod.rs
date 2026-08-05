@@ -70,6 +70,14 @@ impl App {
     pub fn scroll_up(&mut self, n: usize) {
         self.scroll = self.scroll.saturating_sub(n);
     }
+
+    /// Pull the scroll back inside the document.
+    ///
+    /// A re-wrap or a reload changes the line count, so the offset held from
+    /// before can point past the end.
+    pub fn clamp_scroll(&mut self) {
+        self.scroll = self.scroll.min(self.max_scroll());
+    }
 }
 
 #[cfg(test)]
@@ -96,6 +104,25 @@ mod tests {
         let mut app = App::new(100, 10);
         app.scroll_up(5);
         assert_eq!(app.scroll, 0);
+    }
+
+    #[test]
+    fn clamp_pulls_the_scroll_back_when_the_document_shrinks() {
+        let mut app = App::new(100, 10);
+        app.handle_key(key('G'));
+        assert_eq!(app.scroll, 90);
+
+        app.total_lines = 20;
+        app.clamp_scroll();
+        assert_eq!(app.scroll, 10);
+    }
+
+    #[test]
+    fn clamp_leaves_a_valid_scroll_alone() {
+        let mut app = App::new(100, 10);
+        app.scroll = 5;
+        app.clamp_scroll();
+        assert_eq!(app.scroll, 5);
     }
 
     #[test]

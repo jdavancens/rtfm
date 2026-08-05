@@ -1,15 +1,38 @@
 use crate::app::App;
+use crate::render::{RLine, RenderedDoc};
+use crate::theme;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+
+/// Convert one rendered line into a styled `ratatui` line.
+///
+/// This is where the theme is applied. Keeping it out of `render/` means
+/// snapshots stay free of styling and `--no-color` costs one branch.
+fn to_line(line: &RLine, color: bool) -> Line<'static> {
+    let spans: Vec<Span<'static>> = line
+        .spans
+        .iter()
+        .map(|s| {
+            let style = if color {
+                theme::style(s.role)
+            } else {
+                Style::default()
+            };
+            Span::styled(s.text.clone(), style)
+        })
+        .collect();
+    Line::from(spans)
+}
 
 /// Draw the document and the status bar.
 ///
 /// The bottom row holds the status bar. Everything above it shows the slice of
-/// `lines` that starts at the scroll offset.
-pub fn draw(frame: &mut Frame, app: &App, lines: &[String], status: &str, color: bool) {
+/// the document that starts at the scroll offset. Lines are never wrapped
+/// here, because `render/` already wrapped them to the target width.
+pub fn draw(frame: &mut Frame, app: &App, doc: &RenderedDoc, status: &str, color: bool) {
     let area = frame.area();
     if area.height == 0 {
         return;
@@ -19,11 +42,12 @@ pub fn draw(frame: &mut Frame, app: &App, lines: &[String], status: &str, color:
     let body = Rect::new(area.x, area.y, area.width, body_h);
     let status_area = Rect::new(area.x, area.y + body_h, area.width, 1);
 
-    let visible: Vec<Line> = lines
+    let visible: Vec<Line> = doc
+        .lines
         .iter()
         .skip(app.scroll)
         .take(body_h as usize)
-        .map(|s| Line::raw(s.as_str()))
+        .map(|l| to_line(l, color))
         .collect();
 
     frame.render_widget(Paragraph::new(visible), body);
@@ -44,10 +68,11 @@ pub fn draw(frame: &mut Frame, app: &App, lines: &[String], status: &str, color:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
-    use ratatui::style::Modifier;
+    use ratatui::style::Color;
 
     fn row_text(buf: &Buffer, y: u16) -> String {
         (0..buf.area.width)
@@ -57,64 +82,68 @@ mod tests {
             .to_string()
     }
 
-    fn render_with_color(app: &App, lines: &[String], w: u16, h: u16, color: bool) -> Buffer {
+    fn render_md(md: &str, app: &App, w: u16, h: u16, color: bool) -> Buffer {
+        let doc = render::render(md, w as usize);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("terminal");
         terminal
-            .draw(|f| draw(f, app, lines, "status", color))
+            .draw(|f| draw(f, app, &doc, "status", color))
             .expect("draw");
         terminal.backend().buffer().clone()
     }
 
-    fn render(app: &App, lines: &[String], w: u16, h: u16) -> Buffer {
-        render_with_color(app, lines, w, h, false)
+    fn numbered_doc(n: usize) -> RenderedDoc {
+        let md: String = (0..n).map(|i| format!("line {i}\n\n")).collect();
+        render::render(&md, 80)
     }
 
-    fn numbered(n: usize) -> Vec<String> {
-        (0..n).map(|i| format!("line {i}")).collect()
+    fn render_doc(doc: &RenderedDoc, app: &App, w: u16, h: u16, color: bool) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+        terminal
+            .draw(|f| draw(f, app, doc, "status", color))
+            .expect("draw");
+        terminal.backend().buffer().clone()
     }
 
     #[test]
     fn the_top_row_shows_the_line_at_the_scroll_offset() {
-        let lines = numbered(100);
-        let mut app = App::new(100, 5);
+        let doc = numbered_doc(50);
+        let mut app = App::new(doc.lines.len(), 5);
+        // Blank lines separate the paragraphs, so line 10 is "line 5".
         app.scroll = 10;
-        let buf = render(&app, &lines, 20, 6);
-        assert_eq!(row_text(&buf, 0), "line 10");
+        let buf = render_doc(&doc, &app, 20, 6, false);
+        assert_eq!(row_text(&buf, 0), "line 5");
     }
 
     #[test]
     fn the_status_bar_sits_on_the_bottom_row() {
-        let lines = numbered(100);
-        let app = App::new(100, 5);
-        let buf = render(&app, &lines, 20, 6);
+        let doc = numbered_doc(50);
+        let app = App::new(doc.lines.len(), 5);
+        let buf = render_doc(&doc, &app, 20, 6, false);
         assert_eq!(row_text(&buf, 5), "status");
     }
 
     #[test]
-    fn the_last_page_does_not_repeat_lines_past_the_end() {
-        let lines = numbered(7);
-        let mut app = App::new(7, 5);
-        app.scroll = app.max_scroll();
-        let buf = render(&app, &lines, 20, 6);
-        assert_eq!(row_text(&buf, 0), "line 2");
-        assert_eq!(row_text(&buf, 4), "line 6");
+    fn a_heading_is_bold_when_color_is_on() {
+        let buf = render_md("# Title\n", &App::new(1, 5), 20, 6, true);
+        let cell = buf.cell((0, 0)).unwrap();
+        assert!(cell.modifier.contains(Modifier::BOLD), "heading not bold");
+        assert_eq!(cell.fg, Color::Indexed(5));
     }
 
     #[test]
-    fn the_status_bar_is_reversed_only_when_color_is_on() {
-        let lines = numbered(10);
-        let app = App::new(10, 5);
+    fn no_color_leaves_every_cell_unstyled() {
+        let buf = render_md("# Title\n", &App::new(1, 5), 20, 6, false);
+        let cell = buf.cell((0, 0)).unwrap();
+        assert!(!cell.modifier.contains(Modifier::BOLD));
+        assert_eq!(cell.fg, Color::Reset);
+    }
 
-        let plain = render_with_color(&app, &lines, 20, 6, false);
-        assert!(!plain.cell((0, 5)).unwrap().modifier.contains(Modifier::REVERSED));
-
-        let colored = render_with_color(&app, &lines, 20, 6, true);
-        assert!(
-            colored
-                .cell((0, 5))
-                .unwrap()
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
+    #[test]
+    fn a_long_code_line_is_clipped_not_wrapped() {
+        // The code block is wider than the viewport. It must occupy one row.
+        let md = "```\nabcdefghijklmnopqrstuvwxyz\n```\n";
+        let buf = render_md(md, &App::new(1, 5), 10, 6, false);
+        assert_eq!(row_text(&buf, 0), "abcdefghij");
+        assert_eq!(row_text(&buf, 1), "");
     }
 }

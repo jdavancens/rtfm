@@ -1,1 +1,4 @@
 /target
+
+# insta writes these when a snapshot changes
+*.snap.new

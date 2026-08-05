@@ -1,0 +1,577 @@
+//! Convert a `pulldown-cmark` event stream into styled lines.
+
+use super::wrap;
+use super::{LineKind, Link, LinkId, RLine, RSpan, RenderedDoc, Role};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::collections::HashMap;
+use std::ops::Range;
+use unicode_width::UnicodeWidthStr;
+
+/// Drawn once per nesting level in front of a quoted line.
+const QUOTE_GUTTER: &str = "│ ";
+/// Columns added for each level of list nesting.
+const LIST_INDENT: usize = 2;
+
+/// The `pulldown-cmark` options rtfm enables.
+pub fn options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_GFM
+}
+
+pub fn render(source: &str, width: usize) -> RenderedDoc {
+    let mut builder = Builder::new(source, width);
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        builder.event(event, range);
+    }
+    builder.finish()
+}
+
+/// A GitHub-style heading slug, used as an anchor target.
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if c == ' ' || c == '-' || c == '_' {
+            out.push('-');
+        }
+    }
+    out
+}
+
+struct ListCtx {
+    /// The next number for an ordered list, or `None` for a bullet list.
+    next: Option<u64>,
+}
+
+struct Builder<'a> {
+    source: &'a str,
+    width: usize,
+    lines: Vec<RLine>,
+    links: Vec<Link>,
+    anchors: HashMap<String, usize>,
+
+    /// Spans of the block being built, before wrapping.
+    inline: Vec<RSpan>,
+    /// Innermost inline style wins.
+    roles: Vec<Role>,
+    link_stack: Vec<LinkId>,
+
+    lists: Vec<ListCtx>,
+    quote_depth: usize,
+    /// The list marker to draw on the first line of the next flush.
+    marker: Option<String>,
+
+    block_src: Range<usize>,
+    /// Set while inside a fenced or indented code block.
+    code: Option<String>,
+    heading_level: Option<u8>,
+    heading_text: String,
+}
+
+impl<'a> Builder<'a> {
+    fn new(source: &'a str, width: usize) -> Self {
+        Self {
+            source,
+            width: width.max(1),
+            lines: Vec::new(),
+            links: Vec::new(),
+            anchors: HashMap::new(),
+            inline: Vec::new(),
+            roles: Vec::new(),
+            link_stack: Vec::new(),
+            lists: Vec::new(),
+            quote_depth: 0,
+            marker: None,
+            block_src: 0..0,
+            code: None,
+            heading_level: None,
+            heading_text: String::new(),
+        }
+    }
+
+    fn role(&self) -> Role {
+        *self.roles.last().unwrap_or(&Role::Text)
+    }
+
+    fn quote_width(&self) -> usize {
+        self.quote_depth * UnicodeWidthStr::width(QUOTE_GUTTER)
+    }
+
+    fn list_indent(&self) -> usize {
+        self.lists.len().saturating_sub(1) * LIST_INDENT
+    }
+
+    /// Separate top-level blocks with one blank line.
+    ///
+    /// List items are tight by default, so a block inside a list never adds a
+    /// separator.
+    fn separate(&mut self) {
+        if !self.lists.is_empty() {
+            return;
+        }
+        let previous_has_text = self
+            .lines
+            .last()
+            .is_some_and(|l| l.spans.iter().any(|s| s.role != Role::Quote));
+        if !previous_has_text {
+            return;
+        }
+
+        // Inside a quote the separator keeps the gutter, so the quote reads as
+        // one block rather than two.
+        let mut spans = Vec::new();
+        for _ in 0..self.quote_depth {
+            spans.push(RSpan::new(QUOTE_GUTTER, Role::Quote));
+        }
+        self.lines.push(RLine {
+            spans,
+            src: self.block_src.clone(),
+            kind: LineKind::Flow,
+        });
+    }
+
+    fn begin_block(&mut self, range: Range<usize>) {
+        self.block_src = range;
+    }
+
+    fn push_text(&mut self, text: &str) {
+        if self.heading_level.is_some() {
+            self.heading_text.push_str(text);
+        }
+        let role = self.role();
+        let link = self.link_stack.last().copied();
+        match self.inline.last_mut() {
+            Some(last) if last.role == role && last.link == link => last.text.push_str(text),
+            _ => self.inline.push(RSpan {
+                text: text.to_string(),
+                role,
+                link,
+            }),
+        }
+    }
+
+    /// Wrap the pending spans and append them as lines.
+    fn flush(&mut self) {
+        if self.inline.is_empty() && self.marker.is_none() {
+            return;
+        }
+
+        let marker = self.marker.take().unwrap_or_default();
+        let marker_w = UnicodeWidthStr::width(marker.as_str());
+        let indent = self.list_indent();
+        let quote_w = self.quote_width();
+
+        let avail = self
+            .width
+            .saturating_sub(quote_w + indent + marker_w)
+            .max(1);
+        let rows = wrap::wrap_spans(&self.inline, avail);
+
+        for (i, row) in rows.into_iter().enumerate() {
+            let mut spans = Vec::new();
+            for _ in 0..self.quote_depth {
+                spans.push(RSpan::new(QUOTE_GUTTER, Role::Quote));
+            }
+            if indent > 0 {
+                spans.push(RSpan::new(" ".repeat(indent), Role::Text));
+            }
+            if !marker.is_empty() {
+                // The marker sits on the first line only. Later lines keep the
+                // hanging indent, so the text stays in one column.
+                if i == 0 {
+                    spans.push(RSpan::new(marker.clone(), Role::ListMarker));
+                } else {
+                    spans.push(RSpan::new(" ".repeat(marker_w), Role::Text));
+                }
+            }
+            spans.extend(row);
+            self.lines.push(RLine {
+                spans,
+                src: self.block_src.clone(),
+                kind: LineKind::Flow,
+            });
+        }
+
+        self.inline.clear();
+    }
+
+    fn push_rule(&mut self) {
+        self.separate();
+        let mut spans = Vec::new();
+        for _ in 0..self.quote_depth {
+            spans.push(RSpan::new(QUOTE_GUTTER, Role::Quote));
+        }
+        let w = self.width.saturating_sub(self.quote_width()).max(1);
+        spans.push(RSpan::new("─".repeat(w), Role::Rule));
+        self.lines.push(RLine {
+            spans,
+            src: self.block_src.clone(),
+            kind: LineKind::Flow,
+        });
+    }
+
+    /// Emit accumulated code as preformatted lines.
+    fn flush_code(&mut self) {
+        let Some(text) = self.code.take() else { return };
+        let body = text.strip_suffix('\n').unwrap_or(&text);
+        for line in body.split('\n') {
+            let mut spans = Vec::new();
+            for _ in 0..self.quote_depth {
+                spans.push(RSpan::new(QUOTE_GUTTER, Role::Quote));
+            }
+            spans.push(RSpan::new(line, Role::Code));
+            self.lines.push(RLine {
+                spans,
+                src: self.block_src.clone(),
+                kind: LineKind::Pre {
+                    intrinsic_width: UnicodeWidthStr::width(line),
+                },
+            });
+        }
+    }
+
+    fn event(&mut self, event: Event<'a>, range: Range<usize>) {
+        match event {
+            Event::Start(tag) => self.start(tag, range),
+            Event::End(tag) => self.end(tag),
+            Event::Text(t) => {
+                if let Some(code) = self.code.as_mut() {
+                    code.push_str(&t);
+                } else {
+                    self.push_text(&t);
+                }
+            }
+            Event::Code(t) => {
+                self.roles.push(Role::Code);
+                self.push_text(&t);
+                self.roles.pop();
+            }
+            Event::SoftBreak => self.push_text(" "),
+            Event::HardBreak => {
+                // Emit what is pending, then keep building the same block.
+                self.flush();
+            }
+            Event::Rule => self.push_rule(),
+            Event::TaskListMarker(done) => {
+                self.marker = Some(if done { "☑ ".into() } else { "☐ ".into() });
+            }
+            Event::Html(t) | Event::InlineHtml(t) => {
+                // Raw HTML has no terminal form. Show it as text.
+                let trimmed = t.trim_end_matches('\n');
+                if !trimmed.is_empty() {
+                    self.push_text(trimmed);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start(&mut self, tag: Tag<'a>, range: Range<usize>) {
+        match tag {
+            Tag::Paragraph => {
+                if self.lists.is_empty() {
+                    self.separate();
+                }
+                self.begin_block(range);
+            }
+            Tag::Heading { level, .. } => {
+                self.separate();
+                self.begin_block(range);
+                let n = level as u8;
+                self.heading_level = Some(n);
+                self.heading_text.clear();
+                self.roles.push(Role::Heading(n));
+            }
+            // A tight list item holds its text directly, with no paragraph to
+            // close it. Any nested block must therefore flush the pending text
+            // first, and must do so before the nesting level changes.
+            Tag::BlockQuote(_) => {
+                self.flush();
+                self.separate();
+                self.quote_depth += 1;
+            }
+            Tag::CodeBlock(_) => {
+                self.flush();
+                self.separate();
+                self.begin_block(range);
+                self.code = Some(String::new());
+            }
+            Tag::List(first) => {
+                self.flush();
+                self.separate();
+                self.lists.push(ListCtx { next: first });
+            }
+            Tag::Item => {
+                self.begin_block(range);
+                let indent = self.list_indent();
+                let _ = indent;
+                if let Some(ctx) = self.lists.last_mut() {
+                    self.marker = Some(match ctx.next {
+                        Some(n) => {
+                            ctx.next = Some(n + 1);
+                            format!("{n}. ")
+                        }
+                        None => "• ".to_string(),
+                    });
+                }
+            }
+            Tag::Emphasis => self.roles.push(Role::Emph),
+            Tag::Strong => self.roles.push(Role::Strong),
+            Tag::Strikethrough => self.roles.push(Role::Strike),
+            Tag::Link { dest_url, .. } => {
+                let id = LinkId(self.links.len() as u32);
+                self.links.push(Link {
+                    id,
+                    dest: dest_url.to_string(),
+                    label: String::new(),
+                });
+                self.link_stack.push(id);
+                self.roles.push(Role::Link);
+            }
+            _ => {}
+        }
+    }
+
+    fn end(&mut self, tag: TagEnd) {
+        match tag {
+            TagEnd::Paragraph => self.flush(),
+            TagEnd::Heading(_) => {
+                let at = self.lines.len();
+                let key = slug(&self.heading_text);
+                self.flush();
+                if !key.is_empty() {
+                    self.anchors.entry(key).or_insert(at);
+                }
+                self.roles.pop();
+                self.heading_level = None;
+            }
+            TagEnd::BlockQuote(_) => {
+                self.flush();
+                self.quote_depth = self.quote_depth.saturating_sub(1);
+            }
+            TagEnd::CodeBlock => self.flush_code(),
+            TagEnd::List(_) => {
+                self.flush();
+                self.lists.pop();
+            }
+            TagEnd::Item => self.flush(),
+            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
+                self.roles.pop();
+            }
+            TagEnd::Link => {
+                if let Some(id) = self.link_stack.pop() {
+                    // Recover the label from the spans that carry this id.
+                    let label: String = self
+                        .inline
+                        .iter()
+                        .filter(|s| s.link == Some(id))
+                        .map(|s| s.text.as_str())
+                        .collect();
+                    if let Some(link) = self.links.get_mut(id.0 as usize) {
+                        link.label = label;
+                    }
+                }
+                self.roles.pop();
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(mut self) -> RenderedDoc {
+        self.flush();
+        self.flush_code();
+        let _ = self.source;
+        RenderedDoc {
+            lines: self.lines,
+            links: self.links,
+            anchors: self.anchors,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::LineKind;
+
+    fn plain(md: &str, width: usize) -> String {
+        render(md, width).to_plain()
+    }
+
+    /// The roles present on a line, in order, with runs collapsed.
+    fn roles_on(doc: &RenderedDoc, line: usize) -> Vec<Role> {
+        let mut out = Vec::new();
+        for s in &doc.lines[line].spans {
+            if out.last() != Some(&s.role) {
+                out.push(s.role);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_heading_carries_the_heading_role() {
+        let doc = render("# Hi\n", 80);
+        assert_eq!(doc.lines[0].spans[0].role, Role::Heading(1));
+    }
+
+    #[test]
+    fn heading_level_is_kept() {
+        let doc = render("### Three\n", 80);
+        assert_eq!(doc.lines[0].spans[0].role, Role::Heading(3));
+        assert_eq!(doc.lines[0].text(), "Three");
+    }
+
+    #[test]
+    fn a_paragraph_becomes_a_text_line() {
+        assert_eq!(plain("Hello world\n", 80), "Hello world");
+    }
+
+    #[test]
+    fn blocks_are_separated_by_one_blank_line() {
+        assert_eq!(plain("One\n\nTwo\n", 80), "One\n\nTwo");
+    }
+
+    #[test]
+    fn inline_styles_get_their_own_roles() {
+        let doc = render("a *b* **c** `d` ~~e~~\n", 80);
+        let got = roles_on(&doc, 0);
+        assert!(got.contains(&Role::Emph), "missing Emph in {got:?}");
+        assert!(got.contains(&Role::Strong), "missing Strong in {got:?}");
+        assert!(got.contains(&Role::Code), "missing Code in {got:?}");
+        assert!(got.contains(&Role::Strike), "missing Strike in {got:?}");
+        assert_eq!(doc.lines[0].text(), "a b c d e");
+    }
+
+    #[test]
+    fn a_bullet_list_gets_a_marker() {
+        assert_eq!(plain("- one\n- two\n", 80), "• one\n• two");
+    }
+
+    #[test]
+    fn nested_lists_indent() {
+        let md = "- one\n  - deep\n";
+        assert_eq!(plain(md, 80), "• one\n  • deep");
+    }
+
+    #[test]
+    fn an_ordered_list_numbers_its_items() {
+        assert_eq!(plain("1. one\n2. two\n", 80), "1. one\n2. two");
+    }
+
+    #[test]
+    fn a_task_list_shows_its_state() {
+        assert_eq!(plain("- [ ] open\n- [x] done\n", 80), "☐ open\n☑ done");
+    }
+
+    #[test]
+    fn a_blockquote_gets_a_gutter() {
+        assert_eq!(plain("> quoted\n", 80), "│ quoted");
+    }
+
+    #[test]
+    fn a_nested_blockquote_gets_two_gutters() {
+        assert_eq!(plain("> > deep\n", 80), "│ │ deep");
+    }
+
+    #[test]
+    fn a_blank_line_inside_a_quote_keeps_its_gutter() {
+        // Without the gutter the quote looks like two separate quotes.
+        assert_eq!(plain("> one\n>\n> two\n", 80), "│ one\n│\n│ two");
+    }
+
+    #[test]
+    fn a_rule_fills_the_width() {
+        let doc = render("---\n", 10);
+        assert_eq!(doc.lines[0].spans[0].role, Role::Rule);
+        assert_eq!(doc.lines[0].text().chars().count(), 10);
+    }
+
+    #[test]
+    fn a_code_block_is_preformatted_and_does_not_wrap() {
+        let md = "```\nlet x = 1234567890;\n```\n";
+        let doc = render(md, 8);
+        let code: Vec<_> = doc
+            .lines
+            .iter()
+            .filter(|l| matches!(l.kind, LineKind::Pre { .. }))
+            .collect();
+        assert_eq!(code.len(), 1, "expected one preformatted line");
+        assert_eq!(code[0].text(), "let x = 1234567890;");
+    }
+
+    #[test]
+    fn a_link_records_its_destination() {
+        let doc = render("see [docs](./a.md) now\n", 80);
+        assert_eq!(doc.links.len(), 1);
+        assert_eq!(doc.links[0].dest, "./a.md");
+        assert_eq!(doc.links[0].label, "docs");
+    }
+
+    #[test]
+    fn every_fragment_of_a_link_carries_its_id() {
+        let doc = render("see [docs](./a.md) now\n", 80);
+        let id = doc.links[0].id;
+        let tagged: String = doc.lines[0]
+            .spans
+            .iter()
+            .filter(|s| s.link == Some(id))
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(tagged, "docs");
+    }
+
+    #[test]
+    fn headings_build_github_style_anchors() {
+        let doc = render("# Hello World\n\n## A B\n", 80);
+        assert!(
+            doc.anchors.contains_key("hello-world"),
+            "anchors: {:?}",
+            doc.anchors
+        );
+        assert!(doc.anchors.contains_key("a-b"));
+    }
+
+    #[test]
+    fn a_long_paragraph_wraps_within_the_width() {
+        let md = "alpha bravo charlie delta echo foxtrot golf hotel india\n";
+        let doc = render(md, 20);
+        assert!(doc.lines.len() > 1, "expected the text to wrap");
+        for line in &doc.lines {
+            assert!(
+                line.text().chars().count() <= 20,
+                "line too wide: {:?}",
+                line.text()
+            );
+        }
+    }
+
+    #[test]
+    fn wrapping_keeps_every_word() {
+        let md = "alpha bravo charlie delta echo foxtrot golf hotel india\n";
+        let doc = render(md, 20);
+        let joined = doc
+            .lines
+            .iter()
+            .map(|l| l.text().trim().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            joined.split_whitespace().collect::<Vec<_>>(),
+            md.split_whitespace().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_break_between_two_spans_still_wraps() {
+        // `**bold**text` has no space at the span boundary, so a span-by-span
+        // wrapper would break here incorrectly.
+        let doc = render("**aaaa**bbbb cccc\n", 9);
+        assert_eq!(doc.lines[0].text(), "aaaabbbb");
+        assert_eq!(doc.lines[1].text(), "cccc");
+    }
+}

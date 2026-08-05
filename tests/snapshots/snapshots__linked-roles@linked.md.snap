@@ -1,0 +1,13 @@
+---
+source: tests/snapshots.rs
+expression: doc.to_role_map()
+input_file: fixtures/linked.md
+---
+hhhhhh hhhhhhhh
+
+.... .... .. ... ...... .. ... ..... .... .. lll lllllll llll. ..
+...... .. .... ......... ... ... .......... .... ......... .. ...
+
+h hhhhhhh
+
+.... .... ..... . ........ .. ...... .......... ... . .......
