@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 /// How long to wait after the last event before reloading.
 pub const WINDOW: Duration = Duration::from_millis(100);
 
+/// A live watch. Dropping it stops the watch.
+pub type Handle = notify::RecommendedWatcher;
+
 /// Coalesces a burst of file events into one reload.
 #[derive(Debug)]
 pub struct Debounce {
@@ -91,10 +94,7 @@ pub fn read_with_retry(path: &Path) -> std::io::Result<String> {
 ///
 /// The parent directory is watched rather than the file, because editors save
 /// by atomic rename and a watch on the file's inode would stop firing.
-pub fn watch(
-    path: &Path,
-    tx: std::sync::mpsc::Sender<()>,
-) -> notify::Result<notify::RecommendedWatcher> {
+pub fn watch(path: &Path, tx: std::sync::mpsc::Sender<()>) -> notify::Result<Handle> {
     use notify::{EventKind, RecursiveMode, Watcher};
 
     // Resolve the path so a symlinked document is compared consistently. If it

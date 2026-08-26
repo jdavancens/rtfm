@@ -17,7 +17,7 @@ open, like vim.
 2. Render LaTeX math.
 3. Render mermaid diagrams as text art.
 4. Color the output to match the theme of the shell.
-5. Re-render on file change when `--watch` is set.
+5. Re-render on file change, always, for the file on screen.
 
 ## Decisions
 
@@ -28,7 +28,7 @@ open, like vim.
 | Color | The 16 indexed ANSI colors only. Never set a background color. |
 | LaTeX | Substitute Unicode on one line. No 2D layout for display math. |
 | Mermaid | Use the `mermaid-text` crate. It renders flowcharts only. |
-| Watch | `--watch` re-renders on change and keeps the scroll position. |
+| Watch | Re-render on change and keep the scroll position. Always on. |
 
 ### Why 16 colors
 
@@ -60,7 +60,7 @@ tables — in code that needs no terminal to test.
 ```
 src/
   main.rs        wire-up, terminal guard, panic hook
-  cli.rs         clap: rtfm <FILE> [--watch] [--width N] [--no-color]
+  cli.rs         clap: rtfm <FILE> [--width N] [--no-color]
   render/        ══ PURE: no IO, no terminal, no ratatui ══
     mod.rs       render(source, width) -> RenderedDoc
     markdown.rs  pulldown-cmark events -> RLine
@@ -134,7 +134,7 @@ Three properties make this shape correct.
 3. **`RLine.src` anchors the scroll.** Store the scroll position as a source
    byte offset, not a line number. A re-wrap or a reload changes the line
    count. The byte offset stays valid. One mechanism therefore serves both
-   `--watch` and resize.
+   watching and resize.
 
 ### Why `dest` stays a raw string
 
@@ -215,6 +215,10 @@ wrapping bug.
 - **Watch the parent directory.** Editors save by atomic rename, so a watcher
   on the file inode stops firing after the first save. Filter events for the
   path and debounce about 100 ms. Tolerate `ENOENT` during the rename window.
+- **Move the watch with the reader.** One file is watched at a time, so a link
+  jump must drop the old watch and start a new one on the file now on screen.
+  Discard any pending reload at the same time; that event belongs to the file
+  the reader just left.
 - **`mermaid-text` can panic.** A panic inside it kills the TUI. Wrap the call
   in `catch_unwind` and fall back to a code block.
 - **Restore the terminal on panic.** Install `std::panic::set_hook` to disable
@@ -246,7 +250,7 @@ A viewer must not launch a browser as a side effect.
 4. Math.
 5. Mermaid.
 6. Links and history.
-7. `--watch`.
+7. Watch.
 8. Search.
 
 ## Dependencies

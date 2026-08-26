@@ -96,9 +96,10 @@ fn main() -> Result<()> {
         });
     }
 
-    // Keep the watcher alive for the whole run. Dropping it stops the watch.
-    let _watcher = if cli.watch {
-        let (wtx, wrx) = mpsc::channel::<()>();
+    // The watcher reports on one file at a time, so it is re-created whenever
+    // the reader jumps. `wtx` is kept alive to clone for each new watch.
+    let (wtx, wrx) = mpsc::channel::<()>();
+    {
         let tx = tx.clone();
         std::thread::spawn(move || {
             while wrx.recv().is_ok() {
@@ -107,16 +108,7 @@ fn main() -> Result<()> {
                 }
             }
         });
-        match watch::watch(&cli.file, wtx) {
-            Ok(w) => Some(w),
-            Err(e) => {
-                restore();
-                return Err(anyhow::anyhow!("cannot watch {}: {e}", cli.file.display()));
-            }
-        }
-    } else {
-        None
-    };
+    }
 
     let mut terminal = ratatui::init();
     let _guard = TerminalGuard;
@@ -132,6 +124,17 @@ fn main() -> Result<()> {
     let mut debounce = watch::Debounce::new(watch::WINDOW);
     // Matches are recomputed only when the query actually changes.
     let mut last_query: Option<String> = None;
+    // The live watch and the path it reports on. Dropping the watch stops it.
+    let mut watcher: Option<watch::Handle> = None;
+    let mut watched = PathBuf::new();
+    retarget(
+        &mut app,
+        &mut watcher,
+        &mut watched,
+        &mut debounce,
+        &cli.file,
+        &wtx,
+    );
 
     loop {
         let size = terminal.size()?;
@@ -155,7 +158,7 @@ fn main() -> Result<()> {
         let status = match &app.notice {
             Some(msg) => format!(" {name}  {msg} "),
             None => format!(
-                " {}  {}/{}{}{} ",
+                " {}  {}/{}{} ",
                 name,
                 (app.scroll + 1).min(app.total_lines.max(1)),
                 app.total_lines,
@@ -164,7 +167,6 @@ fn main() -> Result<()> {
                 } else {
                     format!("  ←{}", app.history.len())
                 },
-                if cli.watch { "  [watching]" } else { "" }
             ),
         };
         terminal.draw(|f| ui::draw(f, &app, &open.doc, &status, color))?;
@@ -208,11 +210,22 @@ fn main() -> Result<()> {
 
         if let Some(action) = app.pending.take() {
             navigate(&mut app, &mut open, action, rendered_width);
+            // The watch follows the reader, so the file on screen stays live.
+            if open.path != watched {
+                let path = open.path.clone();
+                retarget(
+                    &mut app,
+                    &mut watcher,
+                    &mut watched,
+                    &mut debounce,
+                    &path,
+                    &wtx,
+                );
+            }
         }
 
-        // Only the file on screen is watched, so ignore reloads after a jump.
-        if debounce.take_due(Instant::now()) && open.path == cli.file {
-            match watch::read_with_retry(&cli.file) {
+        if debounce.take_due(Instant::now()) {
+            match watch::read_with_retry(&open.path) {
                 Ok(text) => {
                     open.source = text;
                     let anchor = open.doc.src_at_line(app.scroll);
@@ -230,6 +243,29 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Point the watch at `path`, dropping the previous watch.
+///
+/// A viewer must not exit because a watch could not start, so a failure only
+/// sets a notice.
+fn retarget(
+    app: &mut App,
+    watcher: &mut Option<watch::Handle>,
+    watched: &mut PathBuf,
+    debounce: &mut watch::Debounce,
+    path: &Path,
+    tx: &mpsc::Sender<()>,
+) {
+    // Drop the old watch first, so only one directory is watched at a time.
+    *watcher = None;
+    // A pending event belongs to the previous file. Discard it.
+    *debounce = watch::Debounce::new(watch::WINDOW);
+    match watch::watch(path, tx.clone()) {
+        Ok(w) => *watcher = Some(w),
+        Err(e) => app.notice = Some(format!("cannot watch {}: {e}", path.display())),
+    }
+    *watched = path.to_path_buf();
 }
 
 /// Point the app at a freshly rendered document.

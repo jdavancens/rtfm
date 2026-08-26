@@ -8,8 +8,8 @@ pub struct Cli {
     /// The markdown file to view.
     pub file: PathBuf,
 
-    /// Re-render when the file changes on disk.
-    #[arg(long)]
+    /// Deprecated. rtfm always watches the file on screen.
+    #[arg(long, hide = true)]
     pub watch: bool,
 
     /// Wrap to this width instead of the terminal width.

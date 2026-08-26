@@ -24,12 +24,13 @@ cargo install --locked --git https://github.com/jdavancens/rtfm
 
 ```sh
 rtfm README.md
-rtfm --watch notes.md
 ```
+
+rtfm re-renders whenever the file on screen changes on disk, and keeps your
+place. Follow a link and the new file is watched instead.
 
 | Flag | Effect |
 |---|---|
-| `--watch` | Re-render when the file changes, keeping your place |
 | `--width N` | Wrap to `N` columns instead of the terminal width |
 | `--no-color` | Plain output. `NO_COLOR` and a non-TTY stdout do the same |
 
